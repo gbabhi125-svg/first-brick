@@ -1,7 +1,7 @@
 {
  "name": "First Brick",
  "short_name": "First Brick",
- "description": "Design a home, build it brick by brick and walk inside.",
+ "description": "Pick your land and build your own house, wall by wall.",
  "start_url": "./",
  "scope": "./",
  "display": "fullscreen",

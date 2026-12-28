@@ -6,7 +6,7 @@
   "outputDirectory": ".",
   "headers": [
     {
-      "source": "/(tex|art|fonts|lib)/(.*)",
+      "source": "/(tex|fonts|lib)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -15,11 +15,11 @@
       ]
     },
     {
-      "source": "/(model|tree)_(.*).json",
+      "source": "/src/(.*)",
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=86400, stale-while-revalidate=2592000"
+          "value": "public, max-age=0, must-revalidate"
         }
       ]
     },
