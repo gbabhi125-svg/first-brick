@@ -3,7 +3,7 @@
 export const LEVEL_H = 3.0;      // floor to floor
 export const WALL_H = 2.85;      // floor to underside of the slab above
 export const PLINTH = 0.3;       // ground floor sits on a plinth
-export const LEVELS = 3;
+export const LEVELS = 4;      // ground, first, second, and a top level for the terrace
 export const baseY = l => PLINTH + l * LEVEL_H;
 
 // c: colour used when textures are off (and as tint for flat colours). t: texture file in tex/. s: metres per texture repeat.
