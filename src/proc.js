@@ -80,6 +80,30 @@ const DRAW = {
     for (let i = 0; i < 900; i++) { const a = rnd() * 6.283, r = rnd() * m * 0.98; x.fillStyle = 'rgba(255,255,255,' + rnd() * 0.18 + ')'; x.fillRect(m + Math.cos(a) * r, m + Math.sin(a) * r, 2, 2); }
     x.fillStyle = '#ffd21a'; x.beginPath(); x.arc(m, m, m * 0.12, 0, 7); x.fill();
   },
+  // fine plaster grain, near white, so a wall keeps its own colour
+  p_plaster(c, x, S) {
+    x.fillStyle = '#eeeeee'; x.fillRect(0, 0, S, S);
+    for (let i = 0; i < 2600; i++) { const v = 205 + Math.floor(rnd() * 50); x.fillStyle = `rgba(${v},${v},${v},.55)`; const r = 1 + rnd() * 3.5; x.beginPath(); x.arc(rnd() * S, rnd() * S, r, 0, 7); x.fill(); }
+    for (let i = 0; i < 40; i++) { x.strokeStyle = 'rgba(150,150,150,.12)'; x.lineWidth = 6 + rnd() * 10; x.beginPath(); const y = rnd() * S; x.moveTo(0, y); x.bezierCurveTo(S * 0.3, y + rnd() * 30 - 15, S * 0.6, y + rnd() * 30 - 15, S, y); x.stroke(); }
+  },
+  // stone slabs (Kota, red oxide, granite): near white so the floor keeps its colour
+  p_slab(c, x, S) {
+    const n = 2, t = S / n; x.fillStyle = '#b8b8b8'; x.fillRect(0, 0, S, S);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const v = 222 + Math.floor(rnd() * 26); x.fillStyle = `rgb(${v},${v},${v})`; x.fillRect(i * t + 2, j * t + 2, t - 4, t - 4); }
+    for (let i = 0; i < 1600; i++) { const v = 190 + Math.floor(rnd() * 65); x.fillStyle = `rgba(${v},${v},${v},.35)`; x.fillRect(rnd() * S, rnd() * S, 2 + rnd() * 5, 1 + rnd() * 2); }
+  },
+  // ripples for water, as a normal map (bumps turned into slopes)
+  p_ripple(c, x, S) {
+    const hgt = new Float32Array(S * S);
+    for (let k = 0; k < 6; k++) { const fx = (1 + Math.floor(rnd() * 4)) * 2 * Math.PI / S, fy = (1 + Math.floor(rnd() * 4)) * 2 * Math.PI / S, ph = rnd() * 6.28, a = 1 / (k + 1); for (let yy = 0; yy < S; yy++) for (let xx = 0; xx < S; xx++) hgt[yy * S + xx] += a * Math.sin(xx * fx * (k + 1) + yy * fy + ph); }
+    const img = x.createImageData(S, S), d = img.data;
+    for (let yy = 0; yy < S; yy++) for (let xx = 0; xx < S; xx++) {
+      const i = yy * S + xx, dx = hgt[yy * S + (xx + 1) % S] - hgt[yy * S + (xx + S - 1) % S], dy = hgt[((yy + 1) % S) * S + xx] - hgt[((yy + S - 1) % S) * S + xx];
+      const nx = -dx * 2, ny = -dy * 2, nz = 1, l = Math.hypot(nx, ny, nz);
+      d[i * 4] = (nx / l * 0.5 + 0.5) * 255; d[i * 4 + 1] = (ny / l * 0.5 + 0.5) * 255; d[i * 4 + 2] = (nz / l * 0.5 + 0.5) * 255; d[i * 4 + 3] = 255;
+    }
+    x.putImageData(img, 0, 0);
+  },
   // a soft round glow, for lamps at night and fireworks
   glow(c, x, S) {
     const g = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
@@ -109,7 +133,7 @@ const DRAW = {
     }
   },
 };
-const SIZE = { blob: 128, p_rangoli: 512, p_kolam: 512, p_pookalam: 512, glow: 64, sun: 128, moon: 128, cloud: 256 };
+const SIZE = { p_ripple: 128, blob: 128, p_rangoli: 512, p_kolam: 512, p_pookalam: 512, glow: 64, sun: 128, moon: 128, cloud: 256 };
 
 export function proc(name) {
   if (cache.has(name)) return cache.get(name);

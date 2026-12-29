@@ -3,13 +3,18 @@ import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MATS, COLOURS, SITES } from './catalog.js';
 import { proc } from './proc.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { makeTree, windy } from './nature.js';
 
 export const TIERS = [
-  { n: 'Lightest', pr: 0.75, tex: false, shadow: 0, std: false },
-  { n: 'Light', pr: 1, tex: true, shadow: 0, std: false },
-  { n: 'Balanced', pr: 1.5, tex: true, shadow: 1024, std: false },
-  { n: 'High', pr: 2, tex: true, shadow: 2048, std: true },
-  { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true },
+  { n: 'Lightest', pr: 0.75, tex: false, shadow: 0, std: false, grass: 1500 },
+  { n: 'Light', pr: 1, tex: true, shadow: 0, std: false, grass: 3500 },
+  { n: 'Balanced', pr: 1.5, tex: true, shadow: 1024, std: false, grass: 6000 },
+  { n: 'High', pr: 2, tex: true, shadow: 2048, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 9000 },
+  { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 14000 },
 ];
 
 export class World {
@@ -19,22 +24,26 @@ export class World {
     this.mobile = coarse;
     this.r = makeRenderer ? makeRenderer(canvas) : new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     this.r.outputColorSpace = T.SRGBColorSpace;
-    this.r.toneMapping = T.ACESFilmicToneMapping; this.r.toneMappingExposure = 1.05;
+    this.r.toneMapping = T.ACESFilmicToneMapping; this.r.toneMappingExposure = 1.12;
     this.scene = new T.Scene();
     this.cam = new T.PerspectiveCamera(50, 1, 0.1, 600);
     this.cam.position.set(16, 14, 22);
     this.ctl = new OrbitControls(this.cam, canvas);
-    this.ctl.enableDamping = true; this.ctl.dampingFactor = 0.12; this.ctl.maxPolarAngle = 1.48; this.ctl.minDistance = 3; this.ctl.maxDistance = 90; this.ctl.screenSpacePanning = false;
+    this.ctl.enableDamping = true; this.ctl.dampingFactor = 0.08; this.ctl.maxPolarAngle = 1.48; this.ctl.minPolarAngle = 0;
+    this.ctl.rotateSpeed = coarse ? 0.5 : 0.75; this.ctl.panSpeed = 0.9; this.ctl.zoomSpeed = 0.9; this.ctl.minDistance = 3; this.ctl.maxDistance = 90; this.ctl.screenSpacePanning = false;
     this.ctl.addEventListener('change', () => this.dirty());
     this.hemi = new T.HemisphereLight('#cfe3ff', '#6b5a43', 1.1);
     this.sun = new T.DirectionalLight('#fff3df', 2.4); this.sun.target.position.set(0, 0, 0);
     this.scene.add(this.hemi, this.sun, this.sun.target);
-    this.scene.fog = new T.Fog('#bcd3e6', 55, 190);
+    this.scene.fog = new T.Fog('#bcd3e6', 75, 260);
+    // warm lamps in the biggest rooms after dark (High and Ultra)
+    this.lamps = [0, 1, 2, 3].map(() => { const l = new T.PointLight('#ffb766', 0, 9, 2); l.visible = false; this.scene.add(l); return l; });
+    this.rooms = []; this.wind = { value: 0 };
     this.houseGroup = new T.Group(); this.land = new T.Group(); this.overlay = new T.Group();
     this.scene.add(this.land, this.houseGroup, this.overlay);
     this.mats = new Map(); this.tex = new Map(); this.loader = new T.TextureLoader();
     this.tier = 1; this.need = true; this.cont = 0; this.frames = []; this.listeners = [];
-    this.night = 0; this.time = 16;
+    this.night = 0; this.time = 16; this.landMats = [];
     this.weather = 'clear'; this.makeSky(); this.halos = new Halos(this); this.fx = new Fireworks(this); this.rain = new Rain(this);
     // a soft shadow under the house, for quality levels without real shadows
     const bm = ctex('blob'); this.blob = new T.Mesh(new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ color: '#000000', map: bm, transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
@@ -45,11 +54,24 @@ export class World {
   dirty() { this.need = true; }
   // keep rendering every frame for a while (camera moving, walking)
   busy(ms = 400) { this.cont = Math.max(this.cont, performance.now() + ms); }
-  resize() {
+  resize(prOverride) {
     const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
-    const T0 = TIERS[this.tier], dpr = (typeof devicePixelRatio === 'number' ? devicePixelRatio : 1);
-    this.r.setPixelRatio(Math.min(dpr, T0.pr)); this.r.setSize(w, h, false);
+    const T0 = TIERS[this.tier], dpr = (typeof devicePixelRatio === 'number' ? devicePixelRatio : 1), pr = prOverride || Math.min(dpr, T0.pr);
+    this.r.setPixelRatio(pr); this.r.setSize(w, h, false);
+    if (this.composer) { this.composer.setPixelRatio(pr); this.composer.setSize(w, h); }
     this.cam.aspect = w / Math.max(1, h); this.cam.updateProjectionMatrix();
+  }
+  // draws one frame: with a soft glow (bloom) on High and Ultra
+  draw() {
+    const q = TIERS[this.tier];
+    if (q.bloom && this.r.isWebGLRenderer && !this.composer) {
+      try {
+        this.composer = new EffectComposer(this.r); this.composer.addPass(new RenderPass(this.scene, this.cam));
+        this.bloom = new UnrealBloomPass(new T.Vector2(256, 256), 0.3, 0.45, 0.95); this.composer.addPass(this.bloom); this.composer.addPass(new OutputPass());
+        this.resize(); this.setTime(this.time);
+      } catch { this.composer = null; this.noBloom = true; }
+    }
+    if (q.bloom && this.composer && !this.noBloom) this.composer.render(); else this.r.render(this.scene, this.cam);
   }
   loop(t) {
     requestAnimationFrame(this.loop);
@@ -59,9 +81,11 @@ export class World {
     const dt = Math.min(0.05, (now - (this.tick || now)) / 1000); this.tick = now;
     if (this.weather === 'rain') { this.rain.update(dt, now); this.cont = Math.max(this.cont, now + 100); }
     if (this.party) { const alive = this.fx.update(dt, now); this.halos.animate(now); this.cont = Math.max(this.cont, now + 100); if (!alive) { this.party = false; this.halos.animate(0, true); } }
+    if (this.ambient && TIERS[this.tier].wind) this.cont = Math.max(this.cont, now + 100); // leaves and water move while looking around
     if (!(this.need || moving || now < this.cont)) { this.last = 0; return; }
     this.need = false;
-    this.r.render(this.scene, this.cam);
+    this.wind.value = now / 1000; const rip = this.tex.get('p_ripple_n'); if (rip) { rip.offset.x = now * 0.000012; rip.offset.y = now * 0.000007; }
+    this.draw();
     if (this.last) { this.frames.push(now - this.last); if (this.frames.length > 90) this.frames.shift(); }
     this.last = now;
     this.watch(now);
@@ -97,7 +121,8 @@ export class World {
     if (q.shadow) { this.sun.shadow.mapSize.set(q.shadow, q.shadow); if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; } }
     if (prev.std !== q.std || prev.tex !== q.tex || prev.normal !== q.normal) { this.mats.forEach(m => m.dispose()); this.mats.clear(); this.listeners.forEach(f => f('materials')); }
     if (this.clouds) this.clouds.visible = t > 0;
-    if (this.scatterG) this.scatterG.visible = t >= 1;
+    if (prev.grass !== q.grass && this.site) this.listeners.forEach(f => f('land'));
+    this.lamps.forEach(l => { l.visible = !!q.lamps; });
     if (this.blob) this.blob.visible = !q.shadow;
     this.applyShadows(); this.setTime(this.time); this.dirty();
   }
@@ -108,7 +133,7 @@ export class World {
     if (this.tex.has(k)) return this.tex.get(k);
     if (name.startsWith('p_')) {
       const cv = proc(name); if (!cv) { this.tex.set(k, null); return null; }
-      const t = new T.CanvasTexture(cv); t.wrapS = t.wrapT = T.RepeatWrapping; t.colorSpace = T.SRGBColorSpace;
+      const t = new T.CanvasTexture(cv); t.wrapS = t.wrapT = T.RepeatWrapping; if (!normal) t.colorSpace = T.SRGBColorSpace;
       t.anisotropy = Math.min(8, this.r.capabilities ? this.r.capabilities.getMaxAnisotropy() : 1); this.tex.set(k, t); return t;
     }
     const t = this.loader.load('tex/' + k + '.webp', () => this.dirty(), undefined, () => {});
@@ -126,11 +151,20 @@ export class World {
     const d = MATS[key], col = key.startsWith('c:') ? COLOURS[key.slice(2)] : d ? d.c : key;
     if ((d && d.bulb) || key === 'flame') { m = new T.MeshBasicMaterial({ color: col, vertexColors: vc }); m.userData.key = key; this.mats.set(ck, m); return m; }
     const opt = { color: col || '#cccccc', vertexColors: vc };
+    // plain painted walls and stone floors get a fine grain that keeps their own colour
+    const grain = d && !d.t && q.tex ? (d.g === 'wall' ? 'p_plaster' : ['kota', 'redoxide', 'granite'].includes(key) ? 'p_slab' : null) : null;
+    if (grain) { const gm = this.texture(grain); if (gm) { opt.map = gm; if (q.normal && d.g === 'wall') { opt.bumpMap = gm; opt.bumpScale = 1.2; } } }
     const map = d && d.t && q.tex ? this.texture(d.t) : null;
     if (map) { opt.map = map; opt.color = '#ffffff'; if (q.normal && ['brick_red', 'brick_buff', 'brick_white', 'brick_char', 'laterite', 'oak', 'herring', 'paving', 'grass', 'roof_mangalore', 'timber'].includes(d.t)) opt.normalMap = this.texture(d.t === 'brick_buff' || d.t === 'brick_white' || d.t === 'brick_char' || d.t === 'brick_red' ? 'brick' : d.t === 'roof_mangalore' ? 'mangalore' : d.t, true); }
-    if (key === 'glass') Object.assign(opt, { transparent: true, opacity: 0.42, depthWrite: false });
-    if (key === 'pool' || key === 'water') Object.assign(opt, { transparent: true, opacity: 0.85 });
-    if (q.std) { Object.assign(opt, { roughness: key === 'glass' ? 0.1 : (key.startsWith('marble') || key === 'granite' || key === 'onyx') ? 0.25 : key === 'steel' || key === 'gold' ? 0.35 : 0.85, metalness: key === 'steel' || key === 'gold' ? 0.8 : 0 }); m = new T.MeshStandardMaterial(opt); }
+    if (key === 'glass') Object.assign(opt, { transparent: true, opacity: q.std ? 0.3 : 0.42, depthWrite: false });
+    if (key === 'pool' || key === 'water') {
+      Object.assign(opt, { transparent: true, opacity: 0.85 });
+      if (q.std) { const n = this.texture('p_ripple', true); if (n) { n.repeat.set(1, 1); Object.assign(opt, { normalMap: n, normalScale: new T.Vector2(0.55, 0.55), color: key === 'pool' ? '#2f93c4' : '#2d6e8c', opacity: 0.9 }); } }
+    }
+    if (q.std) {
+      const shiny = key === 'glass' || key === 'water' || key === 'pool' ? 0.05 : (key.startsWith('marble') || key === 'granite' || key === 'onyx' || key === 'chess') ? 0.22 : key === 'steel' || key === 'gold' ? 0.32 : ['oak', 'walnut', 'herring', 'kota', 'redoxide', 'mosaic', 'athangudi'].includes(key) ? 0.5 : 0.88;
+      Object.assign(opt, { roughness: shiny, metalness: key === 'steel' || key === 'gold' ? 0.8 : key === 'glass' ? 0.2 : 0 }); m = new T.MeshStandardMaterial(opt);
+    }
     else m = new T.MeshLambertMaterial(opt);
     if (key === 'glass' || key === 'glow') { m.emissive = new T.Color(key === 'glow' ? '#ffcf7a' : '#ffb85c'); m.emissiveIntensity = key === 'glow' ? 0.15 + this.night * 1.4 : this.night * 0.85; }
     m.userData.key = key; this.mats.set(ck, m); return m;
@@ -197,14 +231,14 @@ export class World {
     this.sun.position.copy(lit).multiplyScalar(R * 1.9);
     const warm = new T.Color('#ffb070'), noon = new T.Color('#fff4e2'), moon = new T.Color('#9fb6ff');
     this.sun.color.copy(warm).lerp(noon, cl(el * 1.6)).lerp(moon, cl((this.night - 0.5) * 2));
-    this.sun.intensity = el > -0.06 ? 0.25 + day * 2.4 : 0.5;
+    this.sun.intensity = el > -0.06 ? 0.25 + day * 2.7 : 0.5;
     this.hemi.intensity = (0.3 + day * 0.85) * (TIERS[this.tier].std ? 0.65 : 1);
     this.hemi.color.set('#6c80c0').lerp(new T.Color('#cfe3ff'), day); this.hemi.groundColor.set('#2b2721').lerp(new T.Color('#6b5a43'), day);
     const zen = new T.Color('#050b1f').lerp(new T.Color('#3f7fcb'), day), hor = new T.Color('#1a2850').lerp(new T.Color('#c6dff0'), day);
     const glow = new T.Color('#ff9257'); hor.lerp(new T.Color('#f3a77c'), dusk * 0.75); zen.lerp(new T.Color('#5a5f9e'), dusk * 0.35);
     const wet = this.weather === 'rain' ? 1 : this.weather === 'cloudy' ? 0.55 : 0, grey = new T.Color('#8b939c').multiplyScalar(0.25 + day * 0.75);
     if (wet) { zen.lerp(grey.clone().multiplyScalar(0.85), wet); hor.lerp(grey, wet * 0.9); glow.lerp(grey, wet); this.sun.intensity *= 1 - wet * 0.6; this.hemi.intensity *= 1 + wet * 0.15; }
-    this.scene.fog.near = 55 - wet * 25; this.scene.fog.far = 190 - wet * 70;
+    this.scene.fog.near = 75 - wet * 40; this.scene.fog.far = 260 - wet * 120;
     this.paintSky(zen, hor, glow, sunDir, dusk);
     this.scene.background = hor; this.scene.fog.color.copy(hor);
     if (this.sunS.userData.ok) { this.sunS.position.copy(sunDir).multiplyScalar(400); this.sunS.visible = el > -0.1 && wet < 0.5; this.sunS.material.color.set('#ffb070').lerp(new T.Color('#ffffff'), cl(el * 2.5)); }
@@ -212,6 +246,8 @@ export class World {
     this.stars.material.opacity = cl((this.night - 0.45) / 0.45) * (1 - wet); this.stars.visible = this.stars.material.opacity > 0.01;
     this.cloudMat.color.set('#2e3854').lerp(new T.Color('#ffffff'), day).lerp(new T.Color('#ffb08a'), dusk * 0.65); this.cloudMat.opacity = Math.min(1, 0.35 + day * 0.55 + wet * 0.4); if (wet) this.cloudMat.color.lerp(grey, wet * 0.7);
     this.halos.setNight(this.night);
+    if (this.bloom) { this.bloom.strength = 0.16 + this.night * 0.5; this.bloom.threshold = 1.05 - this.night * 0.25; }
+    this.placeLamps();
     const s = this.sun.shadow.camera; s.left = s.bottom = -R; s.right = s.top = R; s.near = 1; s.far = R * 5; s.updateProjectionMatrix(); this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.03;
     for (const [ck, m] of this.mats) { const k = m.userData.key; if (k === 'glass' || k === 'glow') m.emissiveIntensity = k === 'glow' ? 0.15 + this.night * 1.4 : this.night * 0.85; }
     this.skyEnv(); this.dirty();
@@ -231,6 +267,13 @@ export class World {
     }, now ? 0 : 250);
   }
 
+  // the lamps go to the biggest rooms on the floors that are showing
+  setRooms(rooms) { this.rooms = rooms || []; this.placeLamps(); }
+  placeLamps() {
+    if (!this.lamps) return;
+    const on = TIERS[this.tier].lamps, list = this.rooms.slice().sort((a, b) => b[3] - a[3]);
+    this.lamps.forEach((l, i) => { const r = list[i]; l.visible = !!on; if (r) { l.position.set(r[0], r[1], r[2]); l.intensity = this.night * (3 + Math.min(5, r[3] * 0.25)); l.distance = 4 + Math.sqrt(r[3]) * 1.6; } else l.intensity = 0; });
+  }
   setWeather(w) { this.weather = w; this.rain.show(w === 'rain'); this.setTime(this.time); }
 
   // celebration: fireworks, twinkling lights, continuous drawing while it lasts
@@ -240,8 +283,9 @@ export class World {
   setSite(site, w, d) {
     this.land.traverse(o => { if (o.geometry) o.geometry.dispose(); });
     if (this.scatterG) { this.scatterG.userData.mat.dispose(); this.scatterG = null; }
-    this.land.clear(); this.size = Math.max(w, d);
-    const S = SITES[site] || SITES.flat, R = 90, seg = ['hill', 'river', 'beach', 'estate', 'lake'].includes(site) ? 80 : 1;
+    this.landMats.forEach(m => m.dispose()); this.landMats = [];
+    this.land.clear(); this.size = Math.max(w, d); this.site = site;
+    const S = SITES[site] || SITES.flat, R = 90, seg = ['hill', 'river', 'beach', 'estate', 'lake'].includes(site) ? 80 : 48;
     const hx = w / 2 + 2, hz = d / 2 + 2;
     const height = (x, z) => {
       const dx = Math.max(0, Math.abs(x) - hx), dz = Math.max(0, Math.abs(z) - hz), out = Math.hypot(dx, dz), n = Math.sin(x * 0.11) * Math.cos(z * 0.13) + Math.sin(x * 0.05 + z * 0.07);
@@ -257,7 +301,21 @@ export class World {
     g.computeVertexNormals();
     const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, p.getX(i) / 4, p.getZ(i) / 4);
     const groundKey = site === 'beach' ? '#d8c08c' : site === 'city' ? '#7b8f5e' : 'lawn';
-    const ground = new T.Mesh(g, this.mat(groundKey)); ground.name = 'ground'; this.land.add(ground);
+    // the ground is not one flat colour: greener and drier patches, worn earth near the plot, wet sand by the water
+    const col = new Float32Array(p.count * 3), cc = new T.Color();
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), z = p.getZ(i), y = p.getY(i);
+      const n1 = Math.sin(x * 0.21 + Math.cos(z * 0.17) * 2) * Math.cos(z * 0.19 - x * 0.05), n2 = Math.sin(x * 0.67 + z * 0.41) * Math.sin(z * 0.73 - x * 0.29);
+      const edge = Math.max(Math.abs(x) - w / 2, Math.abs(z) - d / 2), worn = edge < 3 ? (3 - Math.max(0, edge)) / 3 : 0;
+      let r = 1 + n1 * 0.1 + n2 * 0.05, gg = 1 + n1 * 0.13 + n2 * 0.05, b = 1 + n1 * 0.05;
+      if (n1 > 0.45) { r += 0.12; gg += 0.04; b -= 0.06; } // dry grass
+      if (site !== 'beach' && site !== 'city') { r = r * (1 - worn * 0.25) + worn * 0.42; gg = gg * (1 - worn * 0.25) + worn * 0.3; b = b * (1 - worn * 0.25) + worn * 0.2; }
+      if (y < -0.3) { const wet = Math.min(1, (-0.3 - y) * 1.5); r *= 1 - wet * 0.35; gg *= 1 - wet * 0.3; b *= 1 - wet * 0.25; }
+      if (site === 'hill' || site === 'lake') { const hi = Math.min(1, Math.max(0, y - 6) / 10); r += hi * 0.12; gg -= hi * 0.06; b += hi * 0.05; }
+      cc.setRGB(r, gg, b); col[i * 3] = cc.r; col[i * 3 + 1] = cc.g; col[i * 3 + 2] = cc.b;
+    }
+    g.setAttribute('color', new T.BufferAttribute(col, 3));
+    const ground = new T.Mesh(g, seg > 1 || site !== 'city' ? this.mat(groundKey, true) : this.mat(groundKey)); ground.name = 'ground'; this.land.add(ground);
     // a wide plain beyond the land, so the edge of the world melts into the haze
     const skirt = new T.Mesh(new T.PlaneGeometry(900, 900).rotateX(-Math.PI / 2), this.mat(site === 'beach' ? 'water' : groundKey)); skirt.position.y = site === 'beach' ? -0.75 : -0.4; this.land.add(skirt);
     const flat = (mat, x, z, sx, sz, y = 0.01) => { const m = new T.Mesh(new T.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2), this.mat(mat)); m.position.set(x, y, z); this.land.add(m); return m; };
@@ -267,7 +325,7 @@ export class World {
     const roadZ = d / 2 + 5;
     if (site === 'flat' || site === 'city' || site === 'village') flat(site === 'village' ? '#9c7b55' : '#46484b', 0, roadZ, R * 2, site === 'village' ? 4 : 7, 0.02);
     if (site === 'city' || site === 'flat') { flat('#b5b0a6', 0, d / 2 + 1, R * 2, 2, 0.03); }
-    const water = (x, z, sx, sz, y) => flat('water', x, z, sx, sz, y);
+    const water = (x, z, sx, sz, y) => { const m = flat('water', x, z, sx, sz, y), u = m.geometry.attributes.uv; for (let i = 0; i < u.count; i++) u.setXY(i, u.getX(i) * sx / 4, u.getY(i) * sz / 4); return m; };
     if (site === 'river') water(w / 2 + 9, 0, 12, R * 2, -0.75);
     if (site === 'beach') water(0, d / 2 + 10 + 45, R * 2, 90, -0.6);
     if (site === 'lake') water(0, -(d / 2 + 6) - 24, R * 2, 46, -0.6);
@@ -291,9 +349,13 @@ export class World {
     const blade = [], b = 0.06, hh = 0.36;
     for (let i = 0; i < 3; i++) { const a = i * Math.PI / 3, c = Math.cos(a) * b, s2 = Math.sin(a) * b, lean = 0.05; blade.push(-c, 0, -s2, c, 0, s2, lean * Math.cos(a + 1), hh, lean * Math.sin(a + 1)); }
     const tg = new T.BufferGeometry(); tg.setAttribute('position', new T.Float32BufferAttribute(blade, 3)); tg.computeVertexNormals();
+    // darker at the root, lighter at the tip, and normals pointing up so blades catch the sun like the lawn
+    const tc = [], nrm = tg.attributes.normal; for (let i = 0; i < blade.length / 3; i++) { const t = blade[i * 3 + 1] / hh; tc.push(0.45 + t * 0.75, 0.5 + t * 0.7, 0.45 + t * 0.6); nrm.setXYZ(i, 0, 1, 0); }
+    tg.setAttribute('color', new T.Float32BufferAttribute(tc, 3));
     const fg = new T.IcosahedronGeometry(0.06, 0).translate(0, 0.3, 0);
-    const mat = new T.MeshLambertMaterial({ color: '#ffffff', side: T.DoubleSide });
-    const nT = site === 'estate' ? 900 : 2400, nF = site === 'estate' ? 150 : 520;
+    const mat = new T.MeshLambertMaterial({ color: '#ffffff', side: T.DoubleSide, vertexColors: true });
+    const fgc = []; for (let i = 0; i < fg.attributes.position.count; i++) fgc.push(1, 1, 1); fg.setAttribute('color', new T.Float32BufferAttribute(fgc, 3));
+    const dens = TIERS[this.tier].grass || 3500, nT = Math.round((site === 'estate' ? 0.4 : 1) * dens), nF = Math.round((site === 'estate' ? 0.06 : 0.2) * dens);
     const tufts = new T.InstancedMesh(tg, mat, nT), flowers = new T.InstancedMesh(fg, mat, nF);
     const M = new T.Matrix4(), q = new T.Quaternion(), v = new T.Vector3(), sc = new T.Vector3(), c = new T.Color(), up = new T.Vector3(0, 1, 0);
     const place = (mesh, n, col) => {
@@ -333,24 +395,32 @@ export class World {
   }
   trees(site, w, d, height) {
     let s = 7; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
-    const spots = [], n = site === 'city' ? 8 : site === 'flat' ? 26 : 48;
+    const spots = [], n = site === 'city' ? 8 : site === 'flat' ? 30 : 52;
     for (let i = 0; i < n * 3 && spots.length < n; i++) {
-      const x = (rnd() - 0.5) * 120, z = (rnd() - 0.5) * 120;
+      const x = (rnd() - 0.5) * 130, z = (rnd() - 0.5) * 130;
       if (Math.abs(x) < w / 2 + 4 && Math.abs(z) < d / 2 + 8) continue;
       if ((site === 'flat' || site === 'city' || site === 'village') && Math.abs(z - (d / 2 + 5)) < 5) continue;
       if (site === 'river' && Math.abs(x - (w / 2 + 9)) < 8) continue;
       if (site === 'beach' && z > d / 2 + 9) continue;
       if (site === 'city' && Math.abs(z) < d / 2 + 26) continue;
       if (site === 'lake' && z < -(d / 2 + 5) && z > -(d / 2 + 52)) continue;
-      spots.push([x, height(x, z), z, 0.7 + rnd() * 0.6, rnd()]);
+      spots.push([x, height(x, z), z, 0.75 + rnd() * 0.55, rnd()]);
     }
-    const palm = site === 'beach' || site === 'village' || site === 'river', oak = site === 'estate';
-    const trunk = palm ? new T.CylinderGeometry(0.12, 0.2, 7, 6).translate(0, 3.5, 0) : oak ? new T.CylinderGeometry(0.14, 0.22, 9, 6).translate(0, 4.5, 0) : new T.CylinderGeometry(0.15, 0.25, 2.6, 6).translate(0, 1.3, 0);
-    const crown = palm ? new T.ConeGeometry(2.4, 1.4, 7).translate(0, 7.1, 0) : oak ? new T.IcosahedronGeometry(1.6, 0).scale(1, 2.2, 1).translate(0, 9.5, 0) : new T.IcosahedronGeometry(2.1, 0).translate(0, 3.6, 0);
-    const a = new T.InstancedMesh(trunk, this.mat('bark'), spots.length), b = new T.InstancedMesh(crown, this.mat(palm ? 'leaf2' : 'leaf'), spots.length);
-    const m = new T.Matrix4(), q = new T.Quaternion(), v = new T.Vector3(), sc = new T.Vector3();
-    spots.forEach(([x, y, z, k, r], i) => { q.setFromAxisAngle(new T.Vector3(0, 1, 0), r * 6); m.compose(v.set(x, y, z), q, sc.set(k, k, k)); a.setMatrixAt(i, m); b.setMatrixAt(i, m); });
-    a.userData.cast = b.userData.cast = 1; this.land.add(a, b);
+    const palmy = site === 'beach' || site === 'village' || site === 'river';
+    const kinds = site === 'estate' ? ['oak', 'oak', 'broad'] : palmy ? ['palm', 'palm', 'broad'] : ['broad', 'broad', 'broad'];
+    // three shapes of tree, each drawn as one batch of copies
+    const q = TIERS[this.tier], leafMat = this.mat('leaf', true).clone(); leafMat.color.set('#ffffff');
+    if (q.wind) windy(leafMat, this.wind);
+    const barkMat = this.mat('bark', true).clone(); barkMat.color.set('#ffffff');
+    this.landMats.push(leafMat, barkMat);
+    for (let v = 0; v < 3; v++) {
+      const mine = spots.filter((_, i) => i % 3 === v); if (!mine.length) continue;
+      const g = makeTree(kinds[v], v + 1 + (site.length * 3));
+      const a = new T.InstancedMesh(g.wood, barkMat, mine.length), b = new T.InstancedMesh(g.leaves, leafMat, mine.length);
+      const m = new T.Matrix4(), qt = new T.Quaternion(), p = new T.Vector3(), sc = new T.Vector3();
+      mine.forEach(([x, y, z, k, r], i) => { qt.setFromAxisAngle(new T.Vector3(0, 1, 0), r * 6.28); m.compose(p.set(x, y - 0.05, z), qt, sc.set(k, k * (0.9 + r * 0.2), k)); a.setMatrixAt(i, m); b.setMatrixAt(i, m); });
+      a.userData.cast = b.userData.cast = 1; this.land.add(a, b);
+    }
   }
 }
 

@@ -4,7 +4,7 @@ import { WALLS, OPENINGS, ITEMS, SIZES, LEVELS, MATS, RATE } from './catalog.js'
 export const key = (x, z) => x + ',' + z;
 export function newHouse(site = 'flat', size = 1, name = 'My house') {
   const sz = SIZES[size] || SIZES[1];
-  return { v: 2, name, site, size, w: sz.w, d: sz.d, time: 16, weather: 'clear', fest: newFest(), floors: Array.from({ length: LEVELS }, () => ({})), open: Array.from({ length: LEVELS }, () => ({})), walls: [], opens: [], roofs: [], items: [], nid: 1 };
+  return { v: 2, name, site, size, w: sz.w, d: sz.d, time: 16.75, weather: 'clear', fest: newFest(), floors: Array.from({ length: LEVELS }, () => ({})), open: Array.from({ length: LEVELS }, () => ({})), walls: [], opens: [], roofs: [], items: [], nid: 1 };
 }
 
 export const newFest = () => ({ on: false, f: 'diwali', lights: true, door: true, side: true, pal: 'fest' });

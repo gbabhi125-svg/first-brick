@@ -29,7 +29,8 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 #info{flex:1 1 0;flex-direction:column;align-items:flex-start;justify-content:center;padding:4px 10px;overflow:hidden;max-width:340px}#hname{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}#stats{font-size:12px;color:var(--soft);white-space:nowrap;font-variant-numeric:tabular-nums}
 #levels{margin-left:auto;padding:3px;gap:2px;flex:none}#levels button{min-width:34px;min-height:40px;border-radius:7px;font-weight:700}#top .ic{flex:none}#levels button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 /* camera buttons */
-#cams{position:fixed;right:8px;top:calc(64px + env(safe-area-inset-top));display:flex;flex-direction:column;gap:6px;z-index:5}#cams button{width:46px;height:46px;display:grid;place-items:center;border-radius:10px;background:var(--glass);box-shadow:0 2px 10px rgba(20,16,10,.16)}#cams button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#cams{position:fixed;right:max(6px,env(safe-area-inset-right));top:calc(60px + env(safe-area-inset-top));display:flex;flex-direction:column;align-items:center;gap:4px;z-index:5;padding:4px;border-radius:12px;background:var(--glass);box-shadow:0 2px 10px rgba(20,16,10,.16)}
+#cams button{width:36px;height:36px;display:grid;place-items:center;border-radius:8px}#cams svg{width:20px;height:20px}#cams button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 /* dock */
 #dock{position:fixed;left:0;right:0;bottom:0;background:var(--bg);z-index:6;padding-bottom:env(safe-area-inset-bottom);box-shadow:0 -4px 20px rgba(20,16,10,.12)}
 #opts{padding:8px 0 2px;display:grid;gap:6px}.lab{flex:none;align-self:center;font-size:11px;font-weight:700;padding:0 2px 0 0;color:var(--soft);text-transform:uppercase;letter-spacing:.04em;max-width:5.5em;line-height:1.15;white-space:normal}
@@ -51,22 +52,15 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .list{display:grid;gap:8px}.list>div{display:flex;align-items:center;gap:8px;background:var(--fill);border-radius:10px;padding:8px 8px 8px 14px}.list>div span{flex:1;font-weight:600}.list button{min-height:40px;padding:0 12px;border-radius:8px;background:var(--bg);font-weight:600}
 .field{width:100%;min-height:46px;border-radius:8px;border:1px solid var(--line);background:var(--bg);padding:0 12px;font-size:16px}.menu{display:grid;gap:6px}.menu button{text-align:left;min-height:50px;padding:0 14px;border-radius:10px;background:var(--fill);font-weight:600;display:flex;align-items:center;gap:12px}
 .note{font-size:14px;color:var(--soft);margin:6px 0}.help li{margin:0 0 8px}
-/* one-thumb view pad */
-#pad{position:fixed;right:10px;bottom:var(--padb,190px);z-index:7;display:flex;align-items:flex-end;gap:8px;touch-action:none}
-#orbit{position:relative;width:96px;height:96px;border-radius:50%;background:var(--glass);box-shadow:0 2px 12px rgba(20,16,10,.22),inset 0 0 0 2px rgba(0,0,0,.06);touch-action:none;display:grid;place-items:center}
-#orbit i{width:40px;height:40px;border-radius:50%;background:var(--brick);box-shadow:0 2px 8px rgba(0,0,0,.3);transition:transform .12s}
-#orbit.on i{transition:none}
-#orbit .ar{position:absolute;width:0;height:0;border:6px solid transparent;opacity:.45}
-#orbit .u{top:6px;left:42px;border-bottom-color:var(--ink)}#orbit .d{bottom:6px;left:42px;border-top-color:var(--ink)}#orbit .l{left:6px;top:42px;border-right-color:var(--ink)}#orbit .r{right:6px;top:42px;border-left-color:var(--ink)}
-#orbit.move i{border-radius:10px}
-.pbtns{display:grid;grid-template-columns:44px 44px;gap:6px}
-.pbtns button{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;background:var(--glass);box-shadow:0 2px 10px rgba(20,16,10,.18)}
-.pbtns button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-@media(max-width:599px){#acts{bottom:calc(var(--dock,170px) + 118px)}}
-@media(max-height:560px){#pad{right:8px}#orbit{width:84px;height:84px}#orbit .u,#orbit .d{left:36px}#orbit .l,#orbit .r{top:36px}.pbtns{grid-template-columns:40px 40px}.pbtns button{width:40px;height:40px}}
+/* the small knob in the rail: drag to turn and tilt gently */
+#orbit{position:relative;width:40px;height:40px;margin:2px 0;border-radius:50%;background:var(--fill);box-shadow:inset 0 0 0 1.5px var(--line);touch-action:none;display:grid;place-items:center}
+#orbit i{width:18px;height:18px;border-radius:50%;background:var(--brick);box-shadow:0 1px 4px rgba(0,0,0,.3);transition:transform .15s}#orbit.on i{transition:none}
+#orbit.pan i{border-radius:4px}
+@media(max-height:720px) and (orientation:portrait){#cams .opt{display:none}}
 /* celebration, photo mode */
 .chip.hot{background:linear-gradient(140deg,#f2911b,#c22a35);color:#fff}
 #cams button.hot{background:linear-gradient(140deg,#f2911b,#c22a35);color:#fff}
+@media(max-height:560px){#cams{flex-direction:row;top:calc(58px + env(safe-area-inset-top))}#cams .opt{display:grid}}
 #party{position:fixed;inset:0;z-index:8;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:calc(18px + env(safe-area-inset-top)) 16px calc(22px + env(safe-area-inset-bottom))}
 #ptitle{margin:0;color:#fff;font-weight:800;font-size:clamp(30px,8vw,56px);letter-spacing:-.03em;text-shadow:0 2px 18px rgba(255,150,60,.55),0 1px 3px rgba(0,0,0,.5);text-align:center}
 .prow{display:flex;gap:10px;pointer-events:auto}
@@ -85,8 +79,8 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .diyas i:nth-child(2)::after{animation-delay:.4s}.diyas i:nth-child(3)::after{animation-delay:.9s}.diyas i:nth-child(4)::after{animation-delay:.2s}.diyas i:nth-child(5)::after{animation-delay:.7s}
 @keyframes fk{0%{transform:scaleY(1) rotate(-3deg)}50%{transform:scaleY(1.18) rotate(2deg)}100%{transform:scaleY(.92) rotate(-1deg)}}
 @media(min-width:900px){#dock{left:12px;right:auto;bottom:12px;width:460px;border-radius:14px;overflow:hidden}.scroll{flex-wrap:wrap;max-height:30vh;overflow-y:auto}#acts{left:calc(492px + (100vw - 492px)/2)}#sheet{margin:auto;border-radius:14px}}
-@media(max-height:560px){#hint{display:none}#cams{flex-direction:row;top:calc(62px + env(safe-area-inset-top))}#cams button{width:42px;height:42px}#opts{padding-top:5px}#snap{width:60px;height:60px}}
-@media(max-height:700px) and (orientation:portrait){#cams{gap:4px}#cams button{width:42px;height:42px}}
+@media(max-height:560px){#hint{display:none}#opts{padding-top:5px}#snap{width:60px;height:60px}}
+@media(max-width:480px){#top{gap:5px;padding-left:6px;padding-right:6px}.pill{min-height:42px}.ic{width:40px}#levels button{min-width:28px;min-height:36px}#info{min-width:72px;padding:3px 8px}#stats{font-size:11px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -103,20 +97,15 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 <div class="pill" id="levels" role="group" aria-label="Floor"></div>
 </header>
 <div id="cams" hidden>
-<button id="topv" aria-label="View from above" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg></button>
+<button id="topv" aria-label="Drone view from above" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="6" height="6" rx="1.5"/><path d="M9 9 6 6M15 9l3-3M9 15l-3 3M15 15l3 3"/><circle cx="5" cy="5" r="2.2"/><circle cx="19" cy="5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/></svg></button>
 <button id="cut" aria-label="Lower the walls" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20V11h16v9M4 20h16M8 11V8M16 11V8"/></svg></button>
-<button id="walkb" aria-label="Walk inside"><svg viewBox="0 0 24 24"><circle cx="13" cy="4.5" r="2"/><path d="m9 21 2-6 3 3v3M8 11l3-3 3 1 2 3M11 8l-1 5 4 2"/></svg></button>
-<button id="photob" aria-label="Photo mode"><svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v12H3z"/><circle cx="12" cy="13.5" r="3.5"/></svg></button>
-<button id="partyb" aria-label="Celebrate tonight" class="hot"><svg viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/></svg></button>
-</div>
-<div id="pad" hidden>
-<div class="pbtns">
-<button id="zin" aria-label="Zoom in"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M10.5 7.5v6M7.5 10.5h6"/></svg></button>
-<button id="pmode" aria-label="Move the view instead of turning it" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3 9 6M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg></button>
-<button id="zout" aria-label="Zoom out"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M7.5 10.5h6"/></svg></button>
+<button id="zin" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+<button id="zout" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
 <button id="home" aria-label="Reset the view"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7M6 9.5V20h12V9.5"/></svg></button>
-</div>
-<div id="orbit" role="application" aria-label="Drag to turn and tilt the view"><span class="ar u"></span><span class="ar d"></span><span class="ar l"></span><span class="ar r"></span><i></i></div>
+<div id="orbit" role="application" aria-label="Drag to turn and tilt the view"><i></i></div>
+<button id="walkb" aria-label="Walk inside"><svg viewBox="0 0 24 24"><circle cx="13" cy="4.5" r="2"/><path d="m9 21 2-6 3 3v3M8 11l3-3 3 1 2 3M11 8l-1 5 4 2"/></svg></button>
+<button id="photob" aria-label="Photo mode" class="opt"><svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v12H3z"/><circle cx="12" cy="13.5" r="3.5"/></svg></button>
+<button id="partyb" aria-label="Celebrate tonight" class="hot opt"><svg viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/></svg></button>
 </div>
 <div id="size" hidden></div>
 <div id="acts" hidden><span id="aname"></span><button id="arot">Turn</button><button id="acopy">Copy</button><button id="acol">Colour</button><button id="adel">Delete</button></div>

@@ -38,7 +38,7 @@ export function start(opts = {}) {
     need = false;
     const o = viewOpts(); if (drag) o.skip = drag.id;
     const r = buildHouse(store.h, o);
-    W.setHouse(r.meshes, r.lights); picks = r.picks; showSel(); stats();
+    W.setHouse(r.meshes, r.lights); W.setRooms(r.rooms); picks = r.picks; showSel(); stats();
   }
   function startDrag(it) {
     drag = { id: it.id, x: it.x, z: it.z, group: new T.Group() };
@@ -53,7 +53,7 @@ export function start(opts = {}) {
   let goalT = 0;
   const goals = (extra = {}) => { clearTimeout(goalT); goalT = setTimeout(() => { const f = Goals.check(store.h, extra); if (f.length) { sfx.chime(); toast('Goal reached: ' + f.join(', ')); } }, extra.now ? 0 : 900); };
   store.on(why => { later(); if (why !== 'load') goals(); $('undo').disabled = !store.past.length; $('redo').disabled = !store.future.length; if (why === 'load' || why === 'undo') { if (ui.sel && !S.find(store.h, ui.sel)) select(null); if (W.weather !== (store.h.weather || 'clear')) { W.setWeather(store.h.weather || 'clear'); rain(store.h.weather === 'rain'); } } });
-  W.onChange(w => { if (w === 'materials') { W.setSite(store.h.site, store.h.w, store.h.d); rebuild(); } });
+  W.onChange(w => { if (w === 'land') W.setSite(store.h.site, store.h.w, store.h.d); if (w === 'materials') { W.setSite(store.h.site, store.h.w, store.h.d); rebuild(); } });
 
   function stats() {
     const t = S.totals(store.h);
@@ -109,9 +109,9 @@ export function start(opts = {}) {
   const pointers = new Map(); let g = null; // current one-finger gesture
   const dragTool = () => ['room', 'floor', 'wall', 'roof'].includes(ui.tab);
   function setControlsFor(oneFingerFree) {
-    W.ctl.touches.ONE = oneFingerFree ? T.TOUCH.ROTATE : null;
+    W.ctl.touches.ONE = oneFingerFree ? (ui.top ? T.TOUCH.PAN : T.TOUCH.ROTATE) : null;
     W.ctl.touches.TWO = oneFingerFree ? T.TOUCH.DOLLY_PAN : T.TOUCH.DOLLY_ROTATE;
-    W.ctl.mouseButtons.LEFT = oneFingerFree ? T.MOUSE.ROTATE : null;
+    W.ctl.mouseButtons.LEFT = oneFingerFree ? (ui.top ? T.MOUSE.PAN : T.MOUSE.ROTATE) : null;
     W.ctl.mouseButtons.RIGHT = dragTool() ? T.MOUSE.ROTATE : T.MOUSE.PAN;
   }
   // runs before the camera controls see the press
@@ -122,15 +122,18 @@ export function start(opts = {}) {
     if (pointers.size > 1 || e.button > 0) { if (g) { if (g.grab) { endDrag(); store.h = JSON.parse(g.before); rebuild(); } g = null; preview(null); } setControlsFor(!dragTool()); return; }
     let grab = false;
     if (ui.sel && ui.sel.t === 'item') { const p = pickAt(e, p => p.t === 'item'); grab = p && p.id === ui.sel.id; }
-    setControlsFor(!(dragTool() || grab));
-    g = { x: e.clientX, y: e.clientY, t: performance.now(), grab, start: planeHit(e), moved: false };
+    // in the drawing tools, a finger that lands off the plot (on the land or the sky) moves the view instead
+    const start = planeHit(e), h0 = store.h, off = !start || start.x < -0.4 || start.z < -0.4 || start.x > h0.w + 0.4 || start.z > h0.d + 0.4;
+    const cam = dragTool() && !grab && off;
+    setControlsFor(!(dragTool() || grab) || cam);
+    g = { x: e.clientX, y: e.clientY, t: performance.now(), grab, start, moved: false, cam };
     if (grab) { g.before = JSON.stringify(store.h); const it = S.find(store.h, ui.sel); g.ix = it.x; g.iz = it.z; g.start = planeHit(e, surfaceY(store.h, it.l, it.x, it.z) + 0.1); }
   }, true);
   W.canvas.addEventListener('pointermove', e => {
     if (!pointers.has(e.pointerId)) return; pointers.set(e.pointerId, e);
     if (!g || pointers.size > 1) return;
     if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 8) g.moved = true;
-    if (!g.moved) return;
+    if (!g.moved || g.cam) return;
     if (g.grab) return moveGrab(e);
     if (dragTool() && g.start) dragPreview(e);
   });
@@ -139,6 +142,7 @@ export function start(opts = {}) {
     if (pointers.size) return;
     const was = g; g = null; setControlsFor(!dragTool());
     if (!was) return;
+    if (was.cam) { if (!was.moved && performance.now() - was.t < 600) tap(e); return; }
     if (was.grab) { endDrag(); if (was.moved) { const now = JSON.stringify(store.h); if (now !== was.before) { store.past.push(was.before); store.future = []; store.emit('edit'); } } return; }
     if (dragTool() && was.start && was.moved) { finishDrag(e, was); preview(null); return; }
     preview(null);
@@ -318,7 +322,7 @@ export function start(opts = {}) {
     for (const [id, n] of TABS) { const b = el(`<button aria-current="${ui.tab === id ? 'page' : 'false'}"><svg viewBox="0 0 24 24">${ICON[id]}</svg>${n}</button>`); b.onclick = () => setTab(id); N.append(b); }
   }
   function setTab(id) {
-    ui.tab = id; ui.cut = null; if (id !== 'edit' && id !== 'view' && id !== 'furn' && id !== 'garden' && id !== 'door') select(null);
+    ui.tab = id; ui.cut = null; W.ambient = id === 'view'; W.dirty(); if (id !== 'edit' && id !== 'view' && id !== 'furn' && id !== 'garden' && id !== 'door') select(null);
     tabs(); options(); setControlsFor(!dragTool()); drawGrid(); rebuild(); $('cut').setAttribute('aria-pressed', String(viewOpts().cut >= 0));
   }
   const sw = k => {
@@ -395,10 +399,11 @@ export function start(opts = {}) {
       inp.oninput = () => { show(); W.setTime(+inp.value); store.h.time = +inp.value; }; inp.onchange = () => store.emit('time'); show();
       O.append(r);
       O.append(row('Weather', [['clear', 'Clear'], ['cloudy', 'Cloudy'], ['rain', 'Monsoon rain']], store.h.weather, v => setWeather(v)));
+      O.append(row('Quality', [['auto', 'Auto'], ...TIERS.map((q, i) => [String(i), q.n])], S.get('fb2.q') || 'auto', v => setQuality(v)));
       O.append(row('Show', [['party', ui.party ? 'Stop the celebration' : 'Celebrate tonight'], ['day', playing ? 'Stop the time-lapse' : 'Play the whole day'], ['shot', 'Photo mode'], ['walk', 'Walk inside']], null, v => v === 'party' ? celebrate(!ui.party) : v === 'day' ? playDay() : v === 'shot' ? shotMode(true) : startWalk()));
     }
     if (t !== 'room') $('hint').textContent = HINT[t];
-    requestAnimationFrame(() => { document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px'); placePad(); });
+    requestAnimationFrame(() => document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px'));
   }
 
   // ---------- camera
@@ -415,51 +420,54 @@ export function start(opts = {}) {
     W.busy(ms + 100);
   }
   function turn(a) { const d = W.cam.position.clone().sub(W.ctl.target); d.applyAxisAngle(new T.Vector3(0, 1, 0), a); fly(W.ctl.target.clone().add(d), W.ctl.target.clone(), 350); }
-  // ---------- the view pad: drag the knob to turn and tilt (or move), hold + and - to zoom, the house resets
-  const pad = { vx: 0, vy: 0, id: null, zoom: 0, move: false, last: 0 }, orbit = $('orbit'), padKnob = orbit.querySelector('i');
-  const padAt = e => { const r = orbit.getBoundingClientRect(), R = r.width / 2 - 14; let dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2; const m = Math.hypot(dx, dy); if (m > R) { dx *= R / m; dy *= R / m; } pad.vx = dx / R; pad.vy = dy / R; padKnob.style.transform = `translate(${dx}px,${dy}px)`; W.busy(200); };
+  // ---------- the knob in the rail: drag to turn and tilt (to move, in drone view). It eases in and out, so a pull is gentle.
+  const pad = { tx: 0, ty: 0, vx: 0, vy: 0, id: null, zoom: 0, last: 0 }, orbit = $('orbit'), padKnob = orbit.querySelector('i');
+  const curve = v => Math.sign(v) * Math.pow(Math.max(0, Math.abs(v) - 0.12) / 0.88, 1.8);
+  const padAt = e => { const r = orbit.getBoundingClientRect(), R = 22; let dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2; const m = Math.hypot(dx, dy); if (m > R) { dx *= R / m; dy *= R / m; } pad.tx = curve(dx / R); pad.ty = curve(dy / R); padKnob.style.transform = `translate(${dx * 0.45}px,${dy * 0.45}px)`; W.busy(300); };
   orbit.addEventListener('pointerdown', e => { e.preventDefault(); wake(); pad.id = e.pointerId; orbit.setPointerCapture && orbit.setPointerCapture(e.pointerId); orbit.classList.add('on'); padAt(e); });
   orbit.addEventListener('pointermove', e => { if (e.pointerId === pad.id) padAt(e); });
-  const padEnd = e => { if (e.pointerId !== pad.id) return; pad.id = null; pad.vx = pad.vy = 0; padKnob.style.transform = ''; orbit.classList.remove('on'); };
+  const padEnd = e => { if (e.pointerId !== pad.id) return; pad.id = null; pad.tx = pad.ty = 0; padKnob.style.transform = ''; orbit.classList.remove('on'); W.busy(600); };
   orbit.addEventListener('pointerup', padEnd); orbit.addEventListener('pointercancel', padEnd);
   for (const [id, dir] of [['zin', -1], ['zout', 1]]) {
     const b = $(id), stop = () => { pad.zoom = 0; };
-    b.addEventListener('pointerdown', e => { e.preventDefault(); wake(); pad.zoom = dir; pad.zoomT = performance.now(); W.busy(200); });
+    b.addEventListener('pointerdown', e => { e.preventDefault(); wake(); pad.zoom = dir; W.busy(300); });
     b.addEventListener('pointerup', stop); b.addEventListener('pointerleave', stop); b.addEventListener('pointercancel', stop);
     b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); zoomBy(dir > 0 ? 1.25 : 0.8); } });
   }
-  $('pmode').onclick = () => { pad.move = !pad.move; $('pmode').setAttribute('aria-pressed', String(pad.move)); orbit.classList.toggle('move', pad.move); orbit.setAttribute('aria-label', pad.move ? 'Drag to move the view' : 'Drag to turn and tilt the view'); toast(pad.move ? 'The knob now moves the view. Tap the arrows button again to turn.' : 'The knob now turns and tilts the view.'); };
-  $('home').onclick = () => { if (ui.walking) return; ui.top = false; $('topv').setAttribute('aria-pressed', 'false'); aim(); };
+  $('home').onclick = () => { if (ui.walking) return; setTop(false); aim(); };
   const sph = new T.Spherical();
   function zoomBy(k) { const d = W.cam.position.clone().sub(W.ctl.target); d.setLength(S.clamp(d.length() * k, W.ctl.minDistance, W.ctl.maxDistance)); W.cam.position.copy(W.ctl.target).add(d); W.ctl.update(); W.dirty(); }
   function padFrame(now) {
     const dt = Math.min(0.05, (now - (pad.last || now)) / 1000); pad.last = now;
+    let kx = 0, ky = 0, kz = 0;
     if (!ui.walking && !ui.party && keys.size && document.activeElement && document.activeElement.tagName !== 'INPUT') {
-      pad.kx = (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0); pad.ky = (keys.has('arrowdown') || keys.has('s') ? 1 : 0) - (keys.has('arrowup') || keys.has('w') ? 1 : 0);
-      pad.kz = (keys.has('-') || keys.has('_') ? 1 : 0) - (keys.has('=') || keys.has('+') ? 1 : 0);
-    } else pad.kx = pad.ky = pad.kz = 0;
-    if (!(pad.vx || pad.vy || pad.zoom || pad.kx || pad.ky || pad.kz) || ui.walking) return;
-    const vx = pad.vx || pad.kx * 0.7, vy = pad.vy || pad.ky * 0.7;
-    const off = W.cam.position.clone().sub(W.ctl.target);
-    if (pad.move) {
-      const fwd = new T.Vector3(); W.cam.getWorldDirection(fwd); fwd.y = 0; fwd.normalize(); const right = new T.Vector3(-fwd.z, 0, fwd.x), sp = off.length() * 0.9 * dt;
-      const t = W.ctl.target.clone().addScaledVector(right, vx * sp).addScaledVector(fwd, -vy * sp), R = Math.max(store.h.w, store.h.d) / 2 + 25;
-      t.x = S.clamp(t.x, -R, R); t.z = S.clamp(t.z, -R, R); W.ctl.target.copy(t);
-    } else {
-      sph.setFromVector3(off); sph.theta += vx * 1.9 * dt; sph.phi = S.clamp(sph.phi + vy * 1.3 * dt, 0.08, W.ctl.maxPolarAngle); off.setFromSpherical(sph);
+      kx = (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0); ky = (keys.has('arrowdown') || keys.has('s') ? 1 : 0) - (keys.has('arrowup') || keys.has('w') ? 1 : 0);
+      kz = (keys.has('-') || keys.has('_') ? 1 : 0) - (keys.has('=') || keys.has('+') ? 1 : 0);
     }
-    const z = pad.zoom || pad.kz;
-    if (z) { const held = now - (pad.zoomT || 0); off.setLength(S.clamp(off.length() * Math.exp(z * (held < 250 ? 1.8 : 1.3) * dt), W.ctl.minDistance, W.ctl.maxDistance)); }
-    W.cam.position.copy(W.ctl.target).add(off); W.ctl.update(); W.busy(120);
+    // ease toward the target speed, so starting and stopping are smooth
+    const ease = Math.min(1, dt * 5);
+    pad.vx += ((pad.tx || kx * 0.6) - pad.vx) * ease; pad.vy += ((pad.ty || ky * 0.6) - pad.vy) * ease; pad.vz = (pad.vz || 0) + (((pad.zoom || kz) * 1) - (pad.vz || 0)) * Math.min(1, dt * 8);
+    if (Math.abs(pad.vx) < 0.002 && Math.abs(pad.vy) < 0.002 && Math.abs(pad.vz) < 0.002) { pad.vx = pad.vy = pad.vz = 0; return; }
+    if (ui.walking) return;
+    const off = W.cam.position.clone().sub(W.ctl.target);
+    if (ui.top) { // drone view: the knob slides the view over the land
+      const fwd = new T.Vector3(); W.cam.getWorldDirection(fwd); fwd.y = 0; if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
+      const right = new T.Vector3(-fwd.z, 0, fwd.x), sp = off.length() * 0.5 * dt, R = Math.max(store.h.w, store.h.d) / 2 + 25;
+      const t = W.ctl.target.clone().addScaledVector(right, pad.vx * sp).addScaledVector(fwd, -pad.vy * sp); t.x = S.clamp(t.x, -R, R); t.z = S.clamp(t.z, -R, R); W.ctl.target.copy(t);
+    } else { sph.setFromVector3(off); sph.theta -= pad.vx * 0.9 * dt; sph.phi = S.clamp(sph.phi + pad.vy * 0.75 * dt, 0.001, W.ctl.maxPolarAngle); off.setFromSpherical(sph); }
+    if (pad.vz) off.setLength(S.clamp(off.length() * Math.exp(pad.vz * 1.1 * dt), W.ctl.minDistance, W.ctl.maxDistance));
+    W.cam.position.copy(W.ctl.target).add(off); W.ctl.update(); W.busy(150);
   }
-  // where the pad sits: above the dock, or low when the dock is hidden
-  function placePad() {
-    const wide = typeof matchMedia === 'function' && matchMedia('(min-width:900px)').matches;
-    const b = ui.shot ? ($('shot').querySelector('.sbot').offsetHeight || 150) + 10 : ui.party ? 96 : wide ? 16 : ($('dock').offsetHeight || 170) + 12;
-    document.documentElement.style.setProperty('--padb', b + 'px');
+  // drone view: straight down from above; one finger and the knob then slide the view instead of turning it
+  function setTop(on, flyTo = true) {
+    ui.top = on; $('topv').setAttribute('aria-pressed', String(on)); orbit.classList.toggle('pan', on);
+    orbit.setAttribute('aria-label', on ? 'Drag to move over the land' : 'Drag to turn and tilt the view'); setControlsFor(!dragTool());
+    if (!flyTo) return;
+    const t = W.ctl.target.clone(), R = Math.max(store.h.w, store.h.d);
+    if (on) { t.y = gy(); fly(t.clone().add(new T.Vector3(0, R * 1.5 + 6, 0.001)), t); toast('Drone view. Slide one finger to move, pinch to zoom.'); }
+    else fly(t.clone().add(new T.Vector3(R * 0.9, R * 0.95, R * 1.25)), t);
   }
-  addEventListener('resize', () => requestAnimationFrame(placePad));
-  $('topv').onclick = () => { ui.top = !ui.top; $('topv').setAttribute('aria-pressed', ui.top); const t = W.ctl.target.clone(), R = Math.max(store.h.w, store.h.d); fly(ui.top ? t.clone().add(new T.Vector3(0.01, R * 1.6, 0.6)) : t.clone().add(new T.Vector3(R * 0.9, R * 0.95, R * 1.25)), t); };
+  $('topv').onclick = () => setTop(!ui.top);
   $('cut').onclick = () => { const on = viewOpts().cut >= 0; ui.cut = !on; $('cut').setAttribute('aria-pressed', String(!on)); rebuild(); };
 
   // ---------- walking inside
@@ -486,12 +494,12 @@ export function start(opts = {}) {
   function startWalk() {
     if (ui.party) celebrate(false);
     if (ui.shot) shotMode(false);
-    ui.walking = true; select(null); $('walk').hidden = false; ['dock', 'cams', 'top', 'pad'].forEach(i => $(i).hidden = true); W.ctl.enabled = false;
+    ui.walking = true; select(null); $('walk').hidden = false; ['dock', 'cams', 'top'].forEach(i => $(i).hidden = true); W.ctl.enabled = false;
     const h = store.h; walk.pos = new T.Vector3(0, 0, h.d / 2 + 3); walk.y = groundAt(0, walk.pos.z, 0); walk.yaw = 0; walk.pitch = -0.05; walk.saved = [W.cam.position.clone(), W.ctl.target.clone()];
     W.cam.fov = 70; W.cam.updateProjectionMatrix(); drawGrid(); rebuild(); walk.last = performance.now();
   }
   function stopWalk() {
-    ui.walking = false; $('walk').hidden = true; ['dock', 'cams', 'top', 'pad'].forEach(i => $(i).hidden = false); W.ctl.enabled = true;
+    ui.walking = false; $('walk').hidden = true; ['dock', 'cams', 'top'].forEach(i => $(i).hidden = false); W.ctl.enabled = true;
     W.cam.fov = 50; W.cam.updateProjectionMatrix(); W.cam.position.copy(walk.saved[0]); W.ctl.target.copy(walk.saved[1]); W.ctl.update(); drawGrid(); rebuild();
   }
   $('walkb').onclick = startWalk; $('leave').onclick = stopWalk;
@@ -512,6 +520,7 @@ export function start(opts = {}) {
     if (anim) anim(now);
     if (timeAnim) timeAnim(now);
     padFrame(now);
+    if (ui.top && !anim) { sph.setFromVector3(W.cam.position.clone().sub(W.ctl.target)); if (sph.phi > 0.45) setTop(false, false); }
     if (ui.party && !ui.shot && !anim && !pointers.size && !ui.walking) { const dt = Math.min(0.05, (now - (walk.spin || now)) / 1000), d = W.cam.position.clone().sub(W.ctl.target); d.applyAxisAngle(new T.Vector3(0, 1, 0), dt * 0.07); W.cam.position.copy(W.ctl.target).add(d); }
     walk.spin = now;
     if (!ui.walking) return;
@@ -566,7 +575,7 @@ export function start(opts = {}) {
       W.celebrate(false); $('party').hidden = true; ['dock', 'top'].forEach(i => $(i).hidden = false);
       timeTo(partyPrev); drawGrid(); rebuild();
     }
-    options(); placePad();
+    options();
   }
   $('partyb').onclick = () => celebrate(!ui.party); $('pstop').onclick = () => celebrate(false); $('pshot').onclick = () => shotMode(true);
 
@@ -575,7 +584,7 @@ export function start(opts = {}) {
     ui.shot = on; select(null);
     if (on) { ['dock', 'top', 'cams', 'party'].forEach(i => $(i).hidden = true); $('shot').hidden = false; $('stime').value = W.time; clockShot(); }
     else { $('shot').hidden = true; $('cams').hidden = false; if (ui.party) $('party').hidden = false; else ['dock', 'top'].forEach(i => $(i).hidden = false); }
-    drawGrid(); rebuild(); requestAnimationFrame(placePad);
+    drawGrid(); rebuild();
   }
   const clockShot = () => { const t = +$('stime').value, hh = Math.floor(t), mm = Math.round((t - hh) * 60); $('sclock').textContent = `${(hh + 11) % 12 + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`; };
   $('stime').oninput = () => { clockShot(); W.setTime(+$('stime').value); store.h.time = +$('stime').value; };
@@ -586,7 +595,7 @@ export function start(opts = {}) {
     sfx.shutter(); const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
     const r = W.r, cw = W.canvas.clientWidth || innerWidth, ch = W.canvas.clientHeight || innerHeight;
     const pr = Math.min(3, Math.max(r.getPixelRatio ? r.getPixelRatio() : 1, 2048 / Math.max(cw, ch)));
-    W.overlay.visible = false; r.setPixelRatio(pr); r.setSize(cw, ch, false); r.render(W.scene, W.cam);
+    W.overlay.visible = false; W.resize(pr); W.draw();
     const out = document.createElement('canvas'); out.width = W.canvas.width; out.height = W.canvas.height;
     const x = out.getContext && out.getContext('2d');
     if (x) x.drawImage(W.canvas, 0, 0);
@@ -614,7 +623,7 @@ export function start(opts = {}) {
   // a small picture of the house for the list of saved houses
   function thumb() {
     try {
-      W.overlay.visible = false; W.r.render(W.scene, W.cam); W.overlay.visible = true; W.dirty();
+      W.overlay.visible = false; W.draw(); W.overlay.visible = true; W.dirty();
       const c = document.createElement('canvas'); c.width = 240; c.height = 150; const x = c.getContext('2d'); if (!x) return undefined;
       const sw2 = W.canvas.width, sh2 = W.canvas.height, k = Math.max(240 / sw2, 150 / sh2), w = 240 / k, hh = 150 / k;
       x.drawImage(W.canvas, (sw2 - w) / 2, (sh2 - hh) / 2, w, hh, 0, 0, 240, 150); return c.toDataURL('image/jpeg', 0.72);
@@ -683,6 +692,11 @@ export function start(opts = {}) {
   }
   $('file').onchange = async () => { const f = $('file').files[0]; $('file').value = ''; if (!f) return; try { const h = JSON.parse(await f.text()); if (!S.valid(h)) throw 0; store.load(h); begin(); sheet.close(); toast('Opened ' + store.h.name); } catch { toast('That file is not a First Brick house.'); } };
 
+  function setQuality(k) {
+    S.put('fb2.q', k);
+    if (k === 'auto') { W.lock = false; W.setTier(1); W.benchmark(W.mobile ? 3 : 4).then(() => { if (ui.tab === 'view') options(); }); }
+    else { W.auto = false; W.setTier(+k); toast(TIERS[+k].n + (+k >= 3 ? ': glow, moving leaves and water, warm lamps at night' : +k === 0 ? ': fastest' : '')); }
+  }
   function qualitySheet() {
     const box = el('<div></div>'), cur = S.get('fb2.q') || 'auto';
     box.append(el(`<p class="note">Showing: ${TIERS[W.tier].n}. Auto starts light and goes sharper when your device keeps up${W.dropped ? '. It stepped down once because things got slow.' : '.'}</p>`));
@@ -700,7 +714,7 @@ export function start(opts = {}) {
 <li><b>Floors</b>: pick G, 1, 2 or 3 at the top. Put stairs on the floor below, then build the next floor above them.</li>
 <li><b>Roof</b>: drag over your rooms. Choose pitched, hipped, sloping or a flat terrace. Turn changes the direction.</li>
 <li><b>Furniture and Garden</b>: tap to place. Tap a placed item, then drag it to move it or use Turn, Copy, Colour and Delete.</li>
-<li><b>Camera</b>: drag the round knob at the bottom right to turn and tilt the view with one thumb. Hold + or − to zoom. The arrows button switches the knob to moving the view, and the house button resets it. One finger also turns the view in Look, Doors, Furniture and Garden.</li>
+<li><b>Camera</b>: one finger on the land outside your plot turns the view, even in the drawing tools. Pinch to zoom, or use + and − in the slim bar on the right. The small knob there turns and tilts gently. The drone button looks straight down; then one finger slides the view. The house button resets it.</li>
 <li><b>Walk</b>: the walking button on the right takes you inside. Stairs carry you up.</li>
 <li><b>Festive</b>: pick Diwali, Christmas, Sankranti, Onam or Eid. String lights, a toran or wreath and lamps go on every outside wall and door. Tap the plot to add diyas, rangoli, kandils and more.</li>
 <li><b>Celebrate</b>: the sparkle button turns the evening on, with fireworks and flower pots. Take a photo while it lasts.</li>
@@ -730,7 +744,7 @@ export function start(opts = {}) {
 
   // ---------- starting
   function begin() {
-    $('title').hidden = true; ['top', 'dock', 'cams', 'pad'].forEach(i => $(i).hidden = false); requestAnimationFrame(placePad);
+    $('title').hidden = true; ['top', 'dock', 'cams'].forEach(i => $(i).hidden = false);
     const h = store.h; W.setSite(h.site, h.w, h.d); W.setWeather(h.weather || 'clear'); W.setTime(h.time ?? 16); rain(h.weather === 'rain');
     ui.level = 0; select(null); levels(); setTab(h.walls.length ? 'furn' : 'room'); aim();
     if (!h.walls.length) toast('Your plot is ready. Drag across it to draw your first room.');

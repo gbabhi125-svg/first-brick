@@ -51,6 +51,26 @@ function outdoorCells(h, l) {
   return out;
 }
 
+// rooms: groups of inside cells shut in by full walls, as [x, y, z, area] in world units, for warm lamps at night
+function roomsOf(h, l, outdoor, X, Z) {
+  const block = new Set(), seen = new Set(), rooms = [], f = h.floors[l] || {};
+  for (const w of h.walls) {
+    if (w.l !== l || WALLS[w.k].h < 1.5) continue;
+    if (horiz(w)) for (let x = w.x1; x < w.x2; x++) block.add('h' + x + ',' + w.z1); else for (let z = w.z1; z < w.z2; z++) block.add('v' + w.x1 + ',' + z);
+  }
+  for (let x0 = 0; x0 < h.w; x0++) for (let z0 = 0; z0 < h.d; z0++) {
+    const k0 = key(x0, z0); if (seen.has(k0) || outdoor.has(k0) || !f[k0]) continue;
+    let n = 0, sx = 0, sz = 0; const q = [[x0, z0]]; seen.add(k0);
+    while (q.length) {
+      const [x, z] = q.pop(); n++; sx += x + 0.5; sz += z + 0.5;
+      const go = (nx, nz, wall) => { const k = key(nx, nz); if (nx < 0 || nz < 0 || nx >= h.w || nz >= h.d || block.has(wall) || seen.has(k) || outdoor.has(k) || !f[k]) return; seen.add(k); q.push([nx, nz]); };
+      go(x - 1, z, 'v' + x + ',' + z); go(x + 1, z, 'v' + (x + 1) + ',' + z); go(x, z - 1, 'h' + x + ',' + z); go(x, z + 1, 'h' + x + ',' + (z + 1));
+    }
+    if (n >= 4) rooms.push([X(sx / n), baseY(l) + 2.1, Z(sz / n), n]);
+  }
+  return rooms;
+}
+
 // opts: { top: highest level shown, cut: level whose walls are drawn low, roofs: show roofs at levels below this }
 export function buildHouse(h, opts = {}) {
   const top = opts.top ?? LEVELS - 1, cut = opts.cut ?? -1, roofTop = opts.roofs ?? LEVELS, only = opts.only, skip = opts.skip;
@@ -336,7 +356,8 @@ export function buildHouse(h, opts = {}) {
   }
 
   const group = new T.Group(); group.name = 'house';
-  return { meshes: bin.merge(k => scaleOf(k.startsWith('c:') ? 'x' : k), shadeFor), picks, group, lights };
+  const rooms = only ? [] : outdoor.slice(0, top + 1).flatMap((o, l) => roomsOf(h, l, o, X, Z));
+  return { meshes: bin.merge(k => scaleOf(k.startsWith('c:') ? 'x' : k), shadeFor), picks, group, lights, rooms };
 }
 
 // soft shading: things darken a little toward the floor they stand on, as if the light gathers less there.
