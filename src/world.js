@@ -342,7 +342,7 @@ export class World {
 
   // time of day, 5 to 21
   setTime(t) {
-    this.time = t;
+    this.time = t; if (!this.scene.fog && this.fogKeep) this.scene.fog = this.fogKeep;
     const cl = v => Math.max(0, Math.min(1, v));
     const a = (t - 6) / 12 * Math.PI, el = Math.sin(a), day = cl((el + 0.12) / 0.4);
     const dusk = day * cl(1 - el / 0.4) * cl((el + 0.15) / 0.15);
@@ -381,7 +381,31 @@ export class World {
     this.placeLamps();
     const s = this.sun.shadow.camera; s.left = s.bottom = -R; s.right = s.top = R; s.near = 1; s.far = R * 5; s.updateProjectionMatrix(); this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.03;
     for (const [ck, m] of this.mats) { const k = m.userData.key; if (k === 'glass' || k === 'glow') m.emissiveIntensity = k === 'glow' ? 0.15 + this.night * 1.4 : this.night * 0.85; }
-    this.skyEnv(); this.dirty();
+    this.skyEnv(); if (this.studio) this.studioLight(); this.dirty();
+  }
+  // Dollhouse view: the land and sky give way to a clean studio backdrop, soft even light and a shadow on an unseen floor
+  setStudio(on) {
+    this.studio = on;
+    if (!this.catcher) {
+      this.catcher = new T.Mesh(new T.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), new T.ShadowMaterial({ opacity: 0.32 })); this.catcher.receiveShadow = true; this.catcher.position.y = 0.002; this.catcher.visible = false; this.scene.add(this.catcher);
+      const c = typeof document !== 'undefined' && document.createElement('canvas'), x = c && c.getContext && c.getContext('2d');
+      if (x) { c.width = 8; c.height = 256; const g = x.createLinearGradient(0, 0, 0, 256); g.addColorStop(0, '#2c5aa6'); g.addColorStop(0.55, '#1d3f7d'); g.addColorStop(1, '#0d1f42'); x.fillStyle = g; x.fillRect(0, 0, 8, 256); this.studioBg = new T.CanvasTexture(c); this.studioBg.colorSpace = T.SRGBColorSpace; }
+      this.fogKeep = this.scene.fog;
+    }
+    this.catcher.visible = on; this.land.visible = !on;
+    if (!on) { this.scene.fog = this.fogKeep; this.rain.show(this.weather === 'rain'); }
+    this.setTime(this.time);
+  }
+  studioLight() {
+    const R = Math.max(this.size || 12, 12);
+    this.atmo.visible = false; this.sky.visible = false; this.clouds.visible = false; this.stars.visible = false; this.sunS.visible = false; this.moonS.visible = false; this.rain.lines.visible = false;
+    this.scene.background = this.studioBg || new T.Color('#1d3f7d'); this.scene.fog = null;
+    this.sun.position.set(-R * 0.7, R * 2.1, R * 1.2); this.sun.color.set('#fff6ec'); this.sun.intensity = 2.3;
+    this.hemi.color.set('#ffffff'); this.hemi.groundColor.set('#d9cfc3'); this.hemi.intensity = TIERS[this.tier].std ? 0.55 : 1.1;
+    this.halos.setNight(0); this.night = 0;
+    if (this.bloom) { this.bloom.strength = 0.1; this.bloom.threshold = 1; }
+    if (TIERS[this.tier].std && this.r.isWebGLRenderer) { try { if (!this.pmrem) this.pmrem = new T.PMREMGenerator(this.r); if (!this.roomEnv) this.roomEnv = this.pmrem.fromScene(new RoomEnvironment(), 0.04); this.scene.environment = this.roomEnv.texture; this.scene.environmentIntensity = 0.95; } catch { /* plain light */ } }
+    this.placeLamps();
   }
   // on High and Ultra, the sky lights and reflects off shiny things (marble, brass, glass, water)
   // Balanced and up: light and reflections come from a real photographed sky (CC0 HDRIs from Poly Haven), chosen by time of day
@@ -405,7 +429,7 @@ export class World {
       }
       this.hdri(name).then(rt => {
         if (!rt) { this.noHdri = true; this.skyEnv(); return; }
-        if (!TIERS[this.tier].std || this.hdriFor() !== name) return;
+        if (!TIERS[this.tier].std || this.hdriFor() !== name || this.studio) return;
         this.scene.environment = rt.texture; this.scene.environmentIntensity = name === 'night' ? 0.25 : name === 'dawn' ? 0.6 : 0.75;
         this.scene.environmentRotation.y = 1.2; this.dirty();
       });

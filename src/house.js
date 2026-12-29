@@ -357,7 +357,7 @@ export function buildHouse(h, opts = {}) {
   // items and stairs
   for (const i of h.items) {
     if (i.l > top || (only && i.id !== only) || i.id === skip) continue;
-    const d = ITEMS[i.k]; if (!d) continue;
+    const d = ITEMS[i.k]; if (!d || (opts.noHang && d.hang)) continue;
     const y = surfaceY(h, i.l, i.x, i.z), wx = X(i.x), wz = Z(i.z), rot = i.r * Math.PI / 4;
     let box;
     if (d.stair) {

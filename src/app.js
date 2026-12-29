@@ -29,6 +29,7 @@ export function start(opts = {}) {
 
   // ---------- rebuilding the 3D house from the data
   function viewOpts() {
+    if (ui.doll) return { top: ui.level, cut: -1, roofs: 0, noHang: true }; // the roof and the floors above lifted off
     const all = ui.tab === 'view' || ui.walking || ui.party || ui.shot;
     const auto = ui.tab === 'furn' || ui.tab === 'floor';
     const cut = all ? -1 : (ui.cut === null ? auto : ui.cut) ? ui.level : -1;
@@ -117,7 +118,7 @@ export function start(opts = {}) {
   }
   // runs before the camera controls see the press
   document.addEventListener('pointerdown', e => {
-    wake(); if ($('title').hidden && store.h.weather === 'rain') rain(true);
+    wake(); if (e.target === W.canvas) ui.dollSpin = false; if ($('title').hidden && store.h.weather === 'rain') rain(true);
     if (e.target !== W.canvas || ui.walking) return;
     pointers.set(e.pointerId, e);
     if (pointers.size > 1 || e.button > 0) { if (g) { if (g.grab) { endDrag(); store.h = JSON.parse(g.before); rebuild(); } g = null; preview(null); } setControlsFor(!dragTool()); return; }
@@ -329,7 +330,17 @@ export function start(opts = {}) {
     $('dock').classList.toggle('min', !!min); $('dockh').setAttribute('aria-expanded', String(!min));
     requestAnimationFrame(() => document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px'));
   }
+  // Dollhouse view: roof and upper floors lifted off, studio light on a clean backdrop, turning slowly until you touch it
+  function dollhouse(on) {
+    if (on && ui.tab !== 'view') { ui.tab = 'view'; tabs(); }
+    if (on && ui.party) celebrate(false);
+    ui.doll = on; ui.dollSpin = on; W.setStudio(on); rebuild(); options();
+    const h = store.h, R = Math.max(h.w, h.d), t = new T.Vector3(0, gy() + (on ? 0.6 : 0), 0);
+    if (on) { fly(t.clone().add(new T.Vector3(R * 0.5, R * 0.88, R * 0.78)), t, 700); toast(store.h.walls.some(w => w.l > 0) ? 'Dollhouse view. Pick a floor at the top to look inside it.' : 'Dollhouse view. Drag to turn it, pinch to look closer.'); }
+    else aim();
+  }
   function setTab(id) {
+    if (ui.doll && id !== 'view') { ui.doll = false; ui.dollSpin = false; W.setStudio(false); }
     foldDock(id === 'view' && small());
     ui.tab = id; ui.cut = null; W.ambient = id === 'view'; W.dirty(); if (id !== 'edit' && id !== 'view' && id !== 'furn' && id !== 'garden' && id !== 'door') select(null);
     tabs(); options(); setControlsFor(!dragTool()); drawGrid(); rebuild(); $('cut').setAttribute('aria-pressed', String(viewOpts().cut >= 0));
@@ -409,7 +420,7 @@ export function start(opts = {}) {
       O.append(r);
       O.append(row('Weather', [['clear', 'Clear'], ['cloudy', 'Cloudy'], ['rain', 'Monsoon rain']], store.h.weather, v => setWeather(v)));
       O.append(row('Quality', [['auto', 'Auto'], ...TIERS.map((q, i) => [String(i), q.n])], S.get('fb2.q') || 'auto', v => setQuality(v)));
-      O.append(row('Show', [['party', ui.party ? 'Stop the celebration' : 'Celebrate tonight'], ['day', playing ? 'Stop the time-lapse' : 'Play the whole day'], ['shot', 'Photo mode'], ['walk', 'Walk inside']], null, v => v === 'party' ? celebrate(!ui.party) : v === 'day' ? playDay() : v === 'shot' ? shotMode(true) : startWalk()));
+      O.append(row('Show', [['party', ui.party ? 'Stop the celebration' : 'Celebrate tonight'], ['day', playing ? 'Stop the time-lapse' : 'Play the whole day'], ['doll', ui.doll ? 'Leave the dollhouse view' : 'Dollhouse view'], ['shot', 'Photo mode'], ['walk', 'Walk inside']], null, v => v === 'party' ? celebrate(!ui.party) : v === 'day' ? playDay() : v === 'doll' ? dollhouse(!ui.doll) : v === 'shot' ? shotMode(true) : startWalk()));
     }
     if (t !== 'room') $('hint').textContent = HINT[t];
     requestAnimationFrame(() => document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px'));
@@ -528,6 +539,7 @@ export function start(opts = {}) {
   }
   function startWalk() {
     if (ui.party) celebrate(false);
+    if (ui.doll) { ui.doll = false; ui.dollSpin = false; W.setStudio(false); }
     if (ui.shot) shotMode(false);
     ui.walking = true; select(null); $('walk').hidden = false; ['dock', 'cams', 'top'].forEach(i => $(i).hidden = true); W.ctl.enabled = false;
     const h = store.h; walk.pos = new T.Vector3(0, 0, h.d / 2 + 3); walk.y = groundAt(0, walk.pos.z, 0); walk.yaw = walk.tyaw = 0; walk.pitch = walk.tpitch = -0.05; walk.vel = new T.Vector2(); walk.phase = 0; walk.saved = [W.cam.position.clone(), W.ctl.target.clone()];
@@ -556,6 +568,7 @@ export function start(opts = {}) {
     if (timeAnim) timeAnim(now);
     padFrame(now);
     if (ui.top && !anim) { sph.setFromVector3(W.cam.position.clone().sub(W.ctl.target)); if (sph.phi > 0.45) setTop(false, false); }
+    if (ui.doll && ui.dollSpin && !anim && !pointers.size) { const dt = Math.min(0.05, (now - (walk.spin || now)) / 1000), d = W.cam.position.clone().sub(W.ctl.target); d.applyAxisAngle(new T.Vector3(0, 1, 0), dt * 0.12); W.cam.position.copy(W.ctl.target).add(d); W.ctl.update(); W.busy(100); }
     if (ui.party && !ui.shot && !anim && !pointers.size && !ui.walking) { const dt = Math.min(0.05, (now - (walk.spin || now)) / 1000), d = W.cam.position.clone().sub(W.ctl.target); d.applyAxisAngle(new T.Vector3(0, 1, 0), dt * 0.07); W.cam.position.copy(W.ctl.target).add(d); }
     walk.spin = now;
     if (!ui.walking) return;
@@ -730,7 +743,7 @@ export function start(opts = {}) {
       const done = el('<div></div>'); done.append(el('<p style="margin:0 0 6px">Here is what I built. Everything is yours to change: move, recolour or delete any piece.</p>'));
       const ul = el('<ul class="said"></ul>'); r.said.forEach(s => ul.append(el(`<li>${esc(s)}</li>`))); done.append(ul);
       const row2 = el('<div style="display:flex;gap:8px;flex-wrap:wrap"></div>'), ok = el('<button class="big">Show me</button>'), again = el('<button class="sec">Change the words</button>'), walkIn = el('<button class="sec">Walk inside</button>');
-      ok.onclick = () => sheet.close(); again.onclick = () => describeSheet(t); walkIn.onclick = () => { sheet.close(); startWalk(); };
+      ok.onclick = () => { sheet.close(); dollhouse(true); }; again.onclick = () => describeSheet(t); walkIn.onclick = () => { sheet.close(); startWalk(); };
       row2.append(ok, walkIn, again); done.append(row2); openSheet('Your home is ready', done);
     };
     box.append(go);
