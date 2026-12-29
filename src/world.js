@@ -221,7 +221,7 @@ export class World {
     this.sky.renderOrder = -10; this.sky.frustumCulled = false; this.scene.add(this.sky);
     // Light and up: a real sky, with the blue and the haze worked out from sunlight scattering in the air
     this.atmo = new Sky(); this.atmo.scale.setScalar(440); this.atmo.renderOrder = -10; this.atmo.frustumCulled = false; this.atmo.visible = false;
-    this.skyGain = { value: 0.42 };
+    this.skyGain = { value: 0.45 };
     this.atmo.material.onBeforeCompile = sh => { sh.uniforms.uGain = this.skyGain; sh.fragmentShader = 'uniform float uGain;\n' + sh.fragmentShader.replace('#include <tonemapping_fragment>', 'gl_FragColor.rgb *= uGain;\n#include <tonemapping_fragment>'); };
     this.atmo.material.customProgramCacheKey = () => 'first-brick-sky';
     this.scene.add(this.atmo);
@@ -281,7 +281,7 @@ export class World {
     if (real) {
       const u = this.atmo.material.uniforms, hima = this.site === 'himalaya';
       u.sunPosition.value.copy(sunDir); u.turbidity.value = (hima ? 2.2 : 4.5) + wet * 6; u.rayleigh.value = (hima ? 0.9 : 1.4) + dusk * 1.6; u.mieCoefficient.value = 0.004 + dusk * 0.004; u.mieDirectionalG.value = 0.82;
-      this.skyGain.value = 0.32 + (1 - day) * 0.5;
+      this.skyGain.value = 0.45 + (1 - day) * 0.4; // about the 0.5 exposure the sky model is tuned for
     }
     this.scene.background = hor; this.scene.fog.color.copy(hor);
     if (this.sunS.userData.ok) { this.sunS.position.copy(sunDir).multiplyScalar(400); this.sunS.visible = el > -0.1 && wet < 0.5 && !real; this.sunS.material.color.set('#ffb070').lerp(new T.Color('#ffffff'), cl(el * 2.5)); }
