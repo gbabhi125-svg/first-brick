@@ -1,9 +1,12 @@
 // The game: tools, touch and mouse, selection, walking, menus and saving.
 import * as T from 'three';
-import { MATS, matsOf, COLOURS, WALLS, OPENINGS, ROOFS, SITES, SIZES, CATS, ITEMS, LEVELS, LEVEL_H, WALL_H, PLINTH, baseY, isDoor } from './catalog.js';
+import { MATS, matsOf, COLOURS, WALLS, OPENINGS, ROOFS, SITES, SIZES, CATS, ITEMS, LEVELS, LEVEL_H, WALL_H, PLINTH, baseY, isDoor, FESTS, LIGHTSETS } from './catalog.js';
 import * as S from './state.js';
 import { buildHouse, surfaceY } from './house.js';
 import { World, TIERS } from './world.js';
+import { swatch } from './proc.js';
+import { sfx, wake, setSound, soundOn, rain } from './sound.js';
+import * as Goals from './goals.js';
 
 const $ = id => document.getElementById(id);
 const el = h => { const t = document.createElement('template'); t.innerHTML = h.trim(); return t.content.firstChild; };
@@ -12,10 +15,11 @@ let toastT = 0; const toast = m => { const t = $('toast'); t.textContent = m; t.
 
 export function start(opts = {}) {
   const W = new World($('c'), opts.renderer);
+  setSound(S.get('fb2.snd') !== '0');
   const store = new S.Store(S.newHouse());
   const ui = {
     tab: 'room', level: 0, sel: null, cut: null, top: false, walking: false,
-    room: { mode: 'room', m: 'brick_red', f: 'marble' },
+    room: { mode: 'room', m: 'brick_red', f: 'marble', door: 'yes' }, fest: { k: 'diya' }, party: false, shot: false,
     floor: { m: 'marble' }, wall: { k: 'full', m: 'plaster_white', c: 'black' }, door: { k: 'door', c: 'teak' },
     roof: { k: 'gable', m: 'roof_mangalore' }, furn: { cat: 'living', k: 'sofa' }, garden: { k: 'palm' }, paint: { g: 'wall', m: 'plaster_cream' },
   };
@@ -24,7 +28,7 @@ export function start(opts = {}) {
 
   // ---------- rebuilding the 3D house from the data
   function viewOpts() {
-    const all = ui.tab === 'view' || ui.walking;
+    const all = ui.tab === 'view' || ui.walking || ui.party || ui.shot;
     const auto = ui.tab === 'furn' || ui.tab === 'floor';
     const cut = all ? -1 : (ui.cut === null ? auto : ui.cut) ? ui.level : -1;
     return { top: all ? LEVELS - 1 : ui.level, cut, roofs: all ? LEVELS : ui.tab === 'roof' ? ui.level + 1 : ui.level };
@@ -34,19 +38,21 @@ export function start(opts = {}) {
     need = false;
     const o = viewOpts(); if (drag) o.skip = drag.id;
     const r = buildHouse(store.h, o);
-    W.setHouse(r.meshes); picks = r.picks; showSel(); stats();
+    W.setHouse(r.meshes, r.lights); picks = r.picks; showSel(); stats();
   }
   function startDrag(it) {
     drag = { id: it.id, x: it.x, z: it.z, group: new T.Group() };
     const r = buildHouse(store.h, { ...viewOpts(), only: it.id });
-    for (const [k, g] of r.meshes) drag.group.add(new T.Mesh(g, W.mat(k)));
+    for (const [k, g] of r.meshes) drag.group.add(new T.Mesh(g, W.mat(k, true)));
     W.overlay.add(drag.group); rebuild();
   }
   function endDrag() {
     if (!drag) return; drag.group.traverse(m => m.geometry && m.geometry.dispose()); W.overlay.remove(drag.group); drag = null; rebuild();
   }
   const later = () => { if (!need) { need = true; requestAnimationFrame(rebuild); } };
-  store.on(why => { later(); $('undo').disabled = !store.past.length; $('redo').disabled = !store.future.length; if (why === 'load' || why === 'undo') { if (ui.sel && !S.find(store.h, ui.sel)) select(null); } });
+  let goalT = 0;
+  const goals = (extra = {}) => { clearTimeout(goalT); goalT = setTimeout(() => { const f = Goals.check(store.h, extra); if (f.length) { sfx.chime(); toast('Goal reached: ' + f.join(', ')); } }, extra.now ? 0 : 900); };
+  store.on(why => { later(); if (why !== 'load') goals(); $('undo').disabled = !store.past.length; $('redo').disabled = !store.future.length; if (why === 'load' || why === 'undo') { if (ui.sel && !S.find(store.h, ui.sel)) select(null); if (W.weather !== (store.h.weather || 'clear')) { W.setWeather(store.h.weather || 'clear'); rain(store.h.weather === 'rain'); } } });
   W.onChange(w => { if (w === 'materials') { W.setSite(store.h.site, store.h.w, store.h.d); rebuild(); } });
 
   function stats() {
@@ -110,6 +116,7 @@ export function start(opts = {}) {
   }
   // runs before the camera controls see the press
   document.addEventListener('pointerdown', e => {
+    wake(); if ($('title').hidden && store.h.weather === 'rain') rain(true);
     if (e.target !== W.canvas || ui.walking) return;
     pointers.set(e.pointerId, e);
     if (pointers.size > 1 || e.button > 0) { if (g) { if (g.grab) { endDrag(); store.h = JSON.parse(g.before); rebuild(); } g = null; preview(null); } setControlsFor(!dragTool()); return; }
@@ -136,8 +143,21 @@ export function start(opts = {}) {
     if (dragTool() && was.start && was.moved) { finishDrag(e, was); preview(null); return; }
     preview(null);
     if (dragTool() && ui.tab === 'floor' && was.start) { const c = cellOf(was.start); if (c.cx >= 0 && c.cz >= 0 && c.cx < store.h.w && c.cz < store.h.d) store.change(h => { S.paintRect(h, ui.level, c.cx, c.cz, c.cx, c.cz, ui.floor.m === 'erase' ? null : ui.floor.m); }); return; }
-    if (!was.moved && performance.now() - was.t < 600) tap(e);
+    if (!was.moved && performance.now() - was.t < 600) {
+      const now = performance.now(), d2 = lastTap && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y);
+      if (lastTap && now - lastTap.t < 330 && d2 < 30 && ['view', 'edit', 'furn', 'garden', 'fest', 'door'].includes(ui.tab)) { lastTap = null; return focusAt(e); }
+      lastTap = { t: now, x: e.clientX, y: e.clientY }; tap(e);
+    }
   };
+  let lastTap = null;
+  // double tap: bring that spot to the middle of the view, a little closer
+  function focusAt(e) {
+    const p = pickAt(e), v = new T.Vector3(), r = rayAt(e);
+    let tgt = p && r.intersectBox(p.box, v) ? v.clone() : null;
+    if (!tgt) { const q = planeHit(e); if (!q) return; tgt = new T.Vector3(q.x - store.h.w / 2, gy(), q.z - store.h.d / 2); }
+    const off = W.cam.position.clone().sub(W.ctl.target); off.setLength(Math.max(5, off.length() * 0.7));
+    fly(tgt.clone().add(off), tgt, 420);
+  }
   addEventListener('pointerup', up); W.canvas.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); if (g && g.grab) { endDrag(); store.h = JSON.parse(g.before); rebuild(); } g = null; preview(null); setControlsFor(!dragTool()); });
 
   function moveGrab(e) {
@@ -169,17 +189,18 @@ export function start(opts = {}) {
     if (ui.tab === 'wall') {
       const w = was.wall; if (!w || (w[0] === w[2] && w[1] === w[3])) return;
       const K = WALLS[ui.wall.k];
-      store.change(h => { S.addWall(h, l, ui.wall.k, ui.wall.m, ...w, K.frame ? ui.wall.c : undefined); });
+      if (store.change(h => { S.addWall(h, l, ui.wall.k, ui.wall.m, ...w, K.frame ? ui.wall.c : undefined); })) sfx.wall();
       return;
     }
     const r = was.rect || rectBoxes(cellOf(was.start), cellOf(p));
-    if (ui.tab === 'floor') return store.change(h => { S.paintRect(h, l, r.x0, r.z0, r.x1, r.z1, ui.floor.m === 'erase' ? null : ui.floor.m); });
-    if (ui.tab === 'roof') { if (ui.roof.k === 'erase') return store.change(h => { h.roofs = h.roofs.filter(o => !(o.l === l && o.x1 < r.x1 + 1 && o.x2 > r.x0 && o.z1 < r.z1 + 1 && o.z2 > r.z0)); }); return store.change(h => { S.addRoof(h, l, r.x0, r.z0, r.x1, r.z1, ui.roof.k, ui.roof.m); }); }
+    if (ui.tab === 'floor') { sfx.tap(); return store.change(h => { S.paintRect(h, l, r.x0, r.z0, r.x1, r.z1, ui.floor.m === 'erase' ? null : ui.floor.m); }); }
+    if (ui.tab === 'roof') { sfx.wall(); if (ui.roof.k === 'erase') return store.change(h => { h.roofs = h.roofs.filter(o => !(o.l === l && o.x1 < r.x1 + 1 && o.x2 > r.x0 && o.z1 < r.z1 + 1 && o.z2 > r.z0)); }); return store.change(h => { S.addRoof(h, l, r.x0, r.z0, r.x1, r.z1, ui.roof.k, ui.roof.m); }); }
     if (ui.tab === 'room') {
       const R = ui.room;
       if (R.mode === 'balcony' && l === 0) return toast('Balconies go on an upper floor. Pick 1, 2 or 3 at the top.');
+      sfx.wall();
       store.change(h => {
-        if (R.mode === 'room') S.addRoom(h, l, r.x0, r.z0, r.x1, r.z1, 'full', R.m, R.f);
+        if (R.mode === 'room') { S.addRoom(h, l, r.x0, r.z0, r.x1, r.z1, 'full', R.m, R.f); if (R.door === 'yes') S.frontDoor(h, l, r.x0, r.x1 + 1, r.z1 + 1); }
         else if (R.mode === 'verandah') S.addVerandah(h, l, r.x0, r.z0, r.x1, r.z1, R.f, R.p || 'woodpost', R.r || 'roof_mangalore');
         else if (R.mode === 'balcony') S.addBalcony(h, l, r.x0, r.z0, r.x1, r.z1, R.f);
         else if (R.mode === 'courtyard') S.addCourtyard(h, l, r.x0, r.z0, r.x1, r.z1, R.f);
@@ -190,6 +211,7 @@ export function start(opts = {}) {
   // ---------- taps
   function tap(e) {
     const l = ui.level, h = store.h;
+    if (ui.party || ui.shot) return;
     if (ui.tab === 'view') { const p = pickAt(e); select(p ? { t: p.t, id: p.id } : null); return; }
     if (ui.tab === 'door') {
       const p = pickAt(e, p => (p.t === 'wall' || p.t === 'open') && levelOf(p) === l);
@@ -200,22 +222,23 @@ export function start(opts = {}) {
       if (WALLS[w.k].frame) return toast('Doors and windows go in solid walls.');
       const o = store.change(h2 => S.addOpening(h2, w.id, ui.door.k, t, ui.door.c) || false);
       if (!o) return toast('There is no room for that here. Try the middle of a longer wall.');
+      sfx.place();
       select({ t: 'open', id: o.id }); return;
     }
-    if (ui.tab === 'furn' || ui.tab === 'garden') {
+    if (ui.tab === 'furn' || ui.tab === 'garden' || ui.tab === 'fest') {
       const p = planeHit(e); if (!p || p.x < 0 || p.z < 0 || p.x > h.w || p.z > h.d) return toast('Tap inside your plot.');
       const wx = p.x - h.w / 2, wz = p.z - h.d / 2;
       const under = picks.filter(q => q.t === 'item' && levelOf(q) === l && wx >= q.box.min.x - 0.05 && wx <= q.box.max.x + 0.05 && wz >= q.box.min.z - 0.05 && wz <= q.box.max.z + 0.05)
         .sort((a, b) => (a.box.max.x - a.box.min.x) * (a.box.max.z - a.box.min.z) - (b.box.max.x - b.box.min.x) * (b.box.max.z - b.box.min.z))[0];
       if (under && !ITEMS[S.find(h, under).k].flat) return select({ t: 'item', id: under.id });
-      const k = ui.tab === 'furn' ? ui.furn.k : ui.garden.k, d = ITEMS[k];
+      const k = ui.tab === 'furn' ? ui.furn.k : ui.tab === 'fest' ? ui.fest.k : ui.garden.k, d = ITEMS[k];
       if (d.stair && l >= LEVELS - 1) return toast('Stairs go up from a lower floor.');
       const y = surfaceY(h, l, p.x, p.z), q = planeHit(e, y);
       const it = store.change(h2 => S.addItem(h2, k, l, q ? q.x : p.x, q ? q.z : p.z, ITEMS[k].stair ? 0 : facing()));
-      if (it) select({ t: 'item', id: it.id });
+      if (it) { sfx.place(); select({ t: 'item', id: it.id }); }
       return;
     }
-    if (ui.tab === 'paint') return paint(e);
+    if (ui.tab === 'paint') { sfx.tap(); return paint(e); }
     const p = pickAt(e, p => levelOf(p) <= l);
     select(p ? { t: p.t, id: p.id } : null);
     if (!p) toast(ui.tab === 'edit' ? 'Nothing there. Tap a wall, door, roof or item.' : 'Drag across the plot to draw. A tap selects what you built.');
@@ -259,7 +282,7 @@ export function start(opts = {}) {
   $('arot').onclick = () => store.change(h => { const o = S.find(h, ui.sel); if (!o) return false; if (ui.sel.t === 'item') o.r = ((o.r || 0) + (ITEMS[o.k].stair ? 2 : 1)) % 8; else if (ui.sel.t === 'roof') o.dir = ((o.dir || 0) + 1) % 4; else o.in = !o.in; });
   $('acopy').onclick = () => { let n; store.change(h => { const o = S.find(h, ui.sel); n = S.addItem(h, o.k, o.l, o.x + 0.75, o.z + 0.75, o.r, o.c); }); if (n) select({ t: 'item', id: n.id }); };
   $('acol').onclick = () => store.change(h => { const o = S.find(h, ui.sel); const def = ui.sel.t === 'item' ? ITEMS[o.k].P : ui.sel.t === 'open' ? (OPENINGS[o.k].s === 0 ? 'teak' : 'white') : 'black'; o.c = cols[(cols.indexOf(o.c || def) + 1) % cols.length]; });
-  $('adel').onclick = () => { store.change(h => S.removeThing(h, ui.sel)); select(null); };
+  $('adel').onclick = () => { store.change(h => S.removeThing(h, ui.sel)); sfx.remove(); select(null); };
 
   // ---------- floors
   function levels() {
@@ -278,14 +301,16 @@ export function start(opts = {}) {
     furn: '<path d="M4 18v-6a2 2 0 0 1 4 0v2h8v-2a2 2 0 0 1 4 0v6zM6 18v2M18 18v2M8 12V8h8v4"/>',
     garden: '<path d="M12 22v-8M12 14c-5 0-7-3-7-7 4 0 7 2 7 7zM12 12c0-5 3-8 8-8 0 5-3 8-8 8z"/>',
     paint: '<path d="M4 4h12v5H4zM16 6h3v6h-7v3M12 15v6"/>',
+    fest: '<path d="M3 15h18c-1 4-5 6-9 6s-8-2-9-6zM12 3c2.4 3 2.4 6 0 9-2.4-3-2.4-6 0-9z"/>',
     edit: '<path d="m4 4 7 17 2-7 7-2z"/>',
   };
-  const TABS = [['room', 'Rooms'], ['floor', 'Floor'], ['wall', 'Walls'], ['door', 'Doors'], ['roof', 'Roof'], ['furn', 'Furniture'], ['garden', 'Garden'], ['paint', 'Paint'], ['edit', 'Edit'], ['view', 'Look']];
+  const TABS = [['room', 'Rooms'], ['floor', 'Floor'], ['wall', 'Walls'], ['door', 'Doors'], ['roof', 'Roof'], ['furn', 'Furniture'], ['garden', 'Garden'], ['fest', 'Festive'], ['paint', 'Paint'], ['edit', 'Edit'], ['view', 'Look']];
   const HINT = {
     room: { room: 'Drag across the plot to draw a room. You get the floor and four walls.', verandah: 'Drag along a wall of your house to add a verandah with pillars and a sloping roof.', balcony: 'On an upper floor, drag out from a wall to add a balcony with a railing.', courtyard: 'Drag inside your house for an open courtyard with pillars and a tulsi katte.' },
     floor: 'Drag to lay floor. Pick Erase to take it up.', wall: 'Drag along the grid to build a wall. Use two fingers to turn and zoom.', door: 'Tap a wall to put the door or window there. Tap one to select it.',
-    roof: 'Drag over the rooms to roof them. Turn a selected roof to change its direction.', furn: 'Tap the floor to place it. Tap something you placed to move, turn or delete it.',
-    garden: 'Tap anywhere on your plot to plant or place it.', paint: 'Pick a colour, then tap a wall, floor, roof or piece of furniture.', edit: 'Tap anything to select it. Drag a selected item to move it.',
+    roof: 'Drag over the rooms to roof them. Turn a selected roof to change its direction.',
+    fest: 'Pick a festival to decorate the whole house. Tap the plot to place lamps and rangoli.', furn: 'Tap the floor to place it. Tap something you placed to move, turn or delete it.',
+    garden: 'Tap anywhere on your plot to plant or place it.', paint: 'Pick a colour, then tap a wall, floor, roof or piece of furniture.', edit: 'Tap anything to select it. Drag a selected item to move it. Double tap to look closer.',
     view: 'Drag to look around, pinch to zoom. Slide the sun to see it at night.',
   };
   function tabs() {
@@ -296,7 +321,11 @@ export function start(opts = {}) {
     ui.tab = id; ui.cut = null; if (id !== 'edit' && id !== 'view' && id !== 'furn' && id !== 'garden' && id !== 'door') select(null);
     tabs(); options(); setControlsFor(!dragTool()); drawGrid(); rebuild(); $('cut').setAttribute('aria-pressed', String(viewOpts().cut >= 0));
   }
-  const sw = k => { const d = MATS[k]; if (d) return d.t ? `background:${d.c} url(tex/${d.t}.webp) center/180%` : `background:${d.c}`; return `background:${COLOURS[k] || k}`; };
+  const sw = k => {
+    const d = MATS[k]; if (!d) return `background:${COLOURS[k] || k}`;
+    if (d.t && d.t.startsWith('p_')) { const u = swatch(d.t); return u ? `background:${d.c} url(${u}) center/cover` : `background:${d.c}`; }
+    return d.t ? `background:${d.c} url(tex/${d.t}.webp) center/180%` : `background:${d.c}`;
+  };
   function row(label, items, value, set) {
     const r = el(`<div class="row"><div class="scroll"><span class="lab">${esc(label)}</span></div></div>`), sc = r.lastChild;
     for (const [id, n, swatch] of items) { const b = el(`<button class="chip" aria-pressed="${id === value}">${swatch ? `<i style="${swatch}"></i>` : ''}${esc(n)}</button>`); b.onclick = () => { set(id); options(); }; sc.append(b); }
@@ -309,7 +338,9 @@ export function start(opts = {}) {
     const t = ui.tab;
     if (t === 'room') {
       const R = ui.room;
-      O.append(row('Add', [['room', 'Room'], ['verandah', 'Verandah'], ['balcony', 'Balcony'], ['courtyard', 'Courtyard']], R.mode, v => R.mode = v));
+      const add = row('Add', [['room', 'Room'], ['verandah', 'Verandah'], ['balcony', 'Balcony'], ['courtyard', 'Courtyard']], R.mode, v => R.mode = v);
+      if (R.mode === 'room') { const b = el(`<button class="chip" aria-pressed="${R.door === 'yes'}">With a front door</button>`); b.onclick = () => { R.door = R.door === 'yes' ? 'no' : 'yes'; options(); }; add.lastChild.append(b); }
+      O.append(add);
       if (R.mode === 'room') O.append(row('Walls', matItems('wall'), R.m, v => R.m = v));
       if (R.mode === 'verandah') O.append(row('Pillars', [['woodpost', 'Carved wood'], ['column', 'Round'], ['pillar', 'Square']], R.p || 'woodpost', v => R.p = v));
       O.append(row('Floor', matItems('floor'), R.f, v => R.f = v));
@@ -331,6 +362,29 @@ export function start(opts = {}) {
       O.append(row('Item', Object.entries(ITEMS).filter(([, v]) => v.cat === ui.furn.cat).map(([k, v]) => [k, v.n]), ui.furn.k, v => ui.furn.k = v));
     } else if (t === 'garden') {
       O.append(row('Garden', Object.entries(ITEMS).filter(([, v]) => v.cat === 'garden').map(([k, v]) => [k, v.n]), ui.garden.k, v => ui.garden.k = v));
+    } else if (t === 'fest') {
+      const F = store.h.fest, FD = FESTS[F.f] || FESTS.diwali;
+      const flip = k => store.change(h => { h.fest[k] = !h.fest[k]; if (k !== 'on' && h.fest[k]) h.fest.on = true; });
+      const fr = row('Festival', Object.entries(FESTS).map(([k, v]) => [k, v.n]), F.f, v => store.change(h => { h.fest.f = v; h.fest.on = true; ui.fest.k = FESTS[v].items[0]; }));
+      const cel = el(`<button class="chip hot">${ui.party ? 'Stop the celebration' : 'Celebrate tonight'}</button>`); cel.onclick = () => celebrate(!ui.party); fr.lastChild.firstChild.after(cel);
+      O.append(fr);
+      const tg = el(`<div class="row"><div class="scroll"><span class="lab">Decorate</span></div></div>`), sc = tg.lastChild;
+      const door = { toran: 'Toran on doors', wreath: 'Wreath on doors', flowers: 'Flowers on doors', lantern: 'Lanterns on doors' }[FD.door];
+      const side = { diyas: 'Diyas by doors', cane: 'Sugarcane by doors', lamps: 'Lamps by doors', fanous: 'Lanterns by doors', stars: 'Gifts by doors' }[FD.side];
+      for (const [k, n] of [['on', F.on ? 'Decorations on' : 'Decorations off'], ['lights', 'String lights'], ['door', door], ['side', side]]) {
+        const b = el(`<button class="chip" aria-pressed="${k === 'on' ? F.on : F.on && F[k]}">${esc(n)}</button>`); b.onclick = () => { flip(k); sfx.tap(); options(); }; sc.append(b);
+      }
+      O.append(tg);
+      O.append(row('Lights', Object.entries(LIGHTSETS).map(([k, v]) => [k, v.n, sw(((v.pal || FD.pal)[0]))]), F.pal, v => store.change(h => { h.fest.pal = v; h.fest.on = true; h.fest.lights = true; })));
+      const mine = [...FD.items, ...Object.keys(ITEMS).filter(k => ITEMS[k].cat === 'fest' && !FD.items.includes(k))];
+      if (!mine.includes(ui.fest.k)) ui.fest.k = mine[0];
+      O.append(row('Place', mine.map(k => [k, ITEMS[k].n]), ui.fest.k, v => ui.fest.k = v));
+    } else if (t === 'edit') {
+      const fl = ui.level ? 'floor ' + ui.level : 'ground floor';
+      O.append(row('This floor', [['up', ui.level + 1 < LEVELS ? 'Copy it to the floor above' : 'This is the top floor'], ['clear', 'Clear ' + fl]], null, v => {
+        if (v === 'up') { if (ui.level + 1 >= LEVELS) return; if (store.change(h => S.copyFloorUp(h, ui.level))) { sfx.wall(); ui.level++; levels(); drawGrid(); rebuild(); aim(true); toast('Copied up. Roofs moved to the new top floor. Add stairs below to reach it.'); } else toast('There is nothing on this floor to copy.'); }
+        else if (store.change(h => S.clearFloor(h, ui.level))) { sfx.remove(); select(null); toast('Cleared. Undo brings it back.'); }
+      }));
     } else if (t === 'paint') {
       const P = ui.paint;
       O.append(row('Paint', [['wall', 'Walls'], ['floor', 'Floors'], ['roof', 'Roofs'], ['colour', 'Furniture and frames']], P.g, v => { P.g = v; P.m = v === 'colour' ? 'teak' : matsOf(v)[0]; }));
@@ -340,9 +394,11 @@ export function start(opts = {}) {
       const inp = r.querySelector('input'); inp.value = store.h.time; const show = () => { const t = +inp.value, hh = Math.floor(t), mm = Math.round((t - hh) * 60); r.querySelector('#clock').textContent = `${(hh + 11) % 12 + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`; };
       inp.oninput = () => { show(); W.setTime(+inp.value); store.h.time = +inp.value; }; inp.onchange = () => store.emit('time'); show();
       O.append(r);
+      O.append(row('Weather', [['clear', 'Clear'], ['cloudy', 'Cloudy'], ['rain', 'Monsoon rain']], store.h.weather, v => setWeather(v)));
+      O.append(row('Show', [['party', ui.party ? 'Stop the celebration' : 'Celebrate tonight'], ['day', playing ? 'Stop the time-lapse' : 'Play the whole day'], ['shot', 'Photo mode'], ['walk', 'Walk inside']], null, v => v === 'party' ? celebrate(!ui.party) : v === 'day' ? playDay() : v === 'shot' ? shotMode(true) : startWalk()));
     }
     if (t !== 'room') $('hint').textContent = HINT[t];
-    requestAnimationFrame(() => document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px'));
+    requestAnimationFrame(() => { document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px'); placePad(); });
   }
 
   // ---------- camera
@@ -359,7 +415,50 @@ export function start(opts = {}) {
     W.busy(ms + 100);
   }
   function turn(a) { const d = W.cam.position.clone().sub(W.ctl.target); d.applyAxisAngle(new T.Vector3(0, 1, 0), a); fly(W.ctl.target.clone().add(d), W.ctl.target.clone(), 350); }
-  $('turnl').onclick = () => turn(Math.PI / 4); $('turnr').onclick = () => turn(-Math.PI / 4);
+  // ---------- the view pad: drag the knob to turn and tilt (or move), hold + and - to zoom, the house resets
+  const pad = { vx: 0, vy: 0, id: null, zoom: 0, move: false, last: 0 }, orbit = $('orbit'), padKnob = orbit.querySelector('i');
+  const padAt = e => { const r = orbit.getBoundingClientRect(), R = r.width / 2 - 14; let dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2; const m = Math.hypot(dx, dy); if (m > R) { dx *= R / m; dy *= R / m; } pad.vx = dx / R; pad.vy = dy / R; padKnob.style.transform = `translate(${dx}px,${dy}px)`; W.busy(200); };
+  orbit.addEventListener('pointerdown', e => { e.preventDefault(); wake(); pad.id = e.pointerId; orbit.setPointerCapture && orbit.setPointerCapture(e.pointerId); orbit.classList.add('on'); padAt(e); });
+  orbit.addEventListener('pointermove', e => { if (e.pointerId === pad.id) padAt(e); });
+  const padEnd = e => { if (e.pointerId !== pad.id) return; pad.id = null; pad.vx = pad.vy = 0; padKnob.style.transform = ''; orbit.classList.remove('on'); };
+  orbit.addEventListener('pointerup', padEnd); orbit.addEventListener('pointercancel', padEnd);
+  for (const [id, dir] of [['zin', -1], ['zout', 1]]) {
+    const b = $(id), stop = () => { pad.zoom = 0; };
+    b.addEventListener('pointerdown', e => { e.preventDefault(); wake(); pad.zoom = dir; pad.zoomT = performance.now(); W.busy(200); });
+    b.addEventListener('pointerup', stop); b.addEventListener('pointerleave', stop); b.addEventListener('pointercancel', stop);
+    b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); zoomBy(dir > 0 ? 1.25 : 0.8); } });
+  }
+  $('pmode').onclick = () => { pad.move = !pad.move; $('pmode').setAttribute('aria-pressed', String(pad.move)); orbit.classList.toggle('move', pad.move); orbit.setAttribute('aria-label', pad.move ? 'Drag to move the view' : 'Drag to turn and tilt the view'); toast(pad.move ? 'The knob now moves the view. Tap the arrows button again to turn.' : 'The knob now turns and tilts the view.'); };
+  $('home').onclick = () => { if (ui.walking) return; ui.top = false; $('topv').setAttribute('aria-pressed', 'false'); aim(); };
+  const sph = new T.Spherical();
+  function zoomBy(k) { const d = W.cam.position.clone().sub(W.ctl.target); d.setLength(S.clamp(d.length() * k, W.ctl.minDistance, W.ctl.maxDistance)); W.cam.position.copy(W.ctl.target).add(d); W.ctl.update(); W.dirty(); }
+  function padFrame(now) {
+    const dt = Math.min(0.05, (now - (pad.last || now)) / 1000); pad.last = now;
+    if (!ui.walking && !ui.party && keys.size && document.activeElement && document.activeElement.tagName !== 'INPUT') {
+      pad.kx = (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0); pad.ky = (keys.has('arrowdown') || keys.has('s') ? 1 : 0) - (keys.has('arrowup') || keys.has('w') ? 1 : 0);
+      pad.kz = (keys.has('-') || keys.has('_') ? 1 : 0) - (keys.has('=') || keys.has('+') ? 1 : 0);
+    } else pad.kx = pad.ky = pad.kz = 0;
+    if (!(pad.vx || pad.vy || pad.zoom || pad.kx || pad.ky || pad.kz) || ui.walking) return;
+    const vx = pad.vx || pad.kx * 0.7, vy = pad.vy || pad.ky * 0.7;
+    const off = W.cam.position.clone().sub(W.ctl.target);
+    if (pad.move) {
+      const fwd = new T.Vector3(); W.cam.getWorldDirection(fwd); fwd.y = 0; fwd.normalize(); const right = new T.Vector3(-fwd.z, 0, fwd.x), sp = off.length() * 0.9 * dt;
+      const t = W.ctl.target.clone().addScaledVector(right, vx * sp).addScaledVector(fwd, -vy * sp), R = Math.max(store.h.w, store.h.d) / 2 + 25;
+      t.x = S.clamp(t.x, -R, R); t.z = S.clamp(t.z, -R, R); W.ctl.target.copy(t);
+    } else {
+      sph.setFromVector3(off); sph.theta += vx * 1.9 * dt; sph.phi = S.clamp(sph.phi + vy * 1.3 * dt, 0.08, W.ctl.maxPolarAngle); off.setFromSpherical(sph);
+    }
+    const z = pad.zoom || pad.kz;
+    if (z) { const held = now - (pad.zoomT || 0); off.setLength(S.clamp(off.length() * Math.exp(z * (held < 250 ? 1.8 : 1.3) * dt), W.ctl.minDistance, W.ctl.maxDistance)); }
+    W.cam.position.copy(W.ctl.target).add(off); W.ctl.update(); W.busy(120);
+  }
+  // where the pad sits: above the dock, or low when the dock is hidden
+  function placePad() {
+    const wide = typeof matchMedia === 'function' && matchMedia('(min-width:900px)').matches;
+    const b = ui.shot ? ($('shot').querySelector('.sbot').offsetHeight || 150) + 10 : ui.party ? 96 : wide ? 16 : ($('dock').offsetHeight || 170) + 12;
+    document.documentElement.style.setProperty('--padb', b + 'px');
+  }
+  addEventListener('resize', () => requestAnimationFrame(placePad));
   $('topv').onclick = () => { ui.top = !ui.top; $('topv').setAttribute('aria-pressed', ui.top); const t = W.ctl.target.clone(), R = Math.max(store.h.w, store.h.d); fly(ui.top ? t.clone().add(new T.Vector3(0.01, R * 1.6, 0.6)) : t.clone().add(new T.Vector3(R * 0.9, R * 0.95, R * 1.25)), t); };
   $('cut').onclick = () => { const on = viewOpts().cut >= 0; ui.cut = !on; $('cut').setAttribute('aria-pressed', String(!on)); rebuild(); };
 
@@ -385,12 +484,14 @@ export function start(opts = {}) {
     return false;
   }
   function startWalk() {
-    ui.walking = true; select(null); $('walk').hidden = false; ['dock', 'cams', 'top'].forEach(i => $(i).hidden = true); W.ctl.enabled = false;
+    if (ui.party) celebrate(false);
+    if (ui.shot) shotMode(false);
+    ui.walking = true; select(null); $('walk').hidden = false; ['dock', 'cams', 'top', 'pad'].forEach(i => $(i).hidden = true); W.ctl.enabled = false;
     const h = store.h; walk.pos = new T.Vector3(0, 0, h.d / 2 + 3); walk.y = groundAt(0, walk.pos.z, 0); walk.yaw = 0; walk.pitch = -0.05; walk.saved = [W.cam.position.clone(), W.ctl.target.clone()];
     W.cam.fov = 70; W.cam.updateProjectionMatrix(); drawGrid(); rebuild(); walk.last = performance.now();
   }
   function stopWalk() {
-    ui.walking = false; $('walk').hidden = true; ['dock', 'cams', 'top'].forEach(i => $(i).hidden = false); W.ctl.enabled = true;
+    ui.walking = false; $('walk').hidden = true; ['dock', 'cams', 'top', 'pad'].forEach(i => $(i).hidden = false); W.ctl.enabled = true;
     W.cam.fov = 50; W.cam.updateProjectionMatrix(); W.cam.position.copy(walk.saved[0]); W.ctl.target.copy(walk.saved[1]); W.ctl.update(); drawGrid(); rebuild();
   }
   $('walkb').onclick = startWalk; $('leave').onclick = stopWalk;
@@ -409,6 +510,10 @@ export function start(opts = {}) {
   addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
   W.onFrame = now => {
     if (anim) anim(now);
+    if (timeAnim) timeAnim(now);
+    padFrame(now);
+    if (ui.party && !ui.shot && !anim && !pointers.size && !ui.walking) { const dt = Math.min(0.05, (now - (walk.spin || now)) / 1000), d = W.cam.position.clone().sub(W.ctl.target); d.applyAxisAngle(new T.Vector3(0, 1, 0), dt * 0.07); W.cam.position.copy(W.ctl.target).add(d); }
+    walk.spin = now;
     if (!ui.walking) return;
     const dt = Math.min(0.05, (now - walk.last) / 1000); walk.last = now;
     let fx = walk.v.x, fz = walk.v.y;
@@ -424,6 +529,103 @@ export function start(opts = {}) {
     if (fx || fz) W.busy(150);
   };
 
+  // ---------- weather and the whole day as a time-lapse
+  function setWeather(v) { store.change(h => { h.weather = v; }, 'weather'); W.setWeather(v); rain(v === 'rain'); if (v === 'rain') toast('Monsoon rain. Thunder now and then.'); }
+  W.onThunder = () => sfx.thunder();
+  let playing = false;
+  function playDay() {
+    if (playing) { playing = false; timeAnim = null; options(); return; }
+    playing = true; const back = W.time; timeTo(5, 900);
+    const step = () => { if (!playing) return; if (timeAnim) return requestAnimationFrame(step); if (W.time < 20.9) { timeTo(21, 22000); requestAnimationFrame(step); } else { playing = false; timeTo(back, 1500); options(); } };
+    setTimeout(() => requestAnimationFrame(step), 950); options();
+  }
+
+  // ---------- celebrating: night falls, lights twinkle, fireworks and flower pots
+  let timeAnim = null, partyPrev = 16;
+  function timeTo(t1, ms = 1500) {
+    const t0 = W.time, s0 = performance.now();
+    timeAnim = n => { const k = Math.min(1, (n - s0) / ms), e = k * k * (3 - 2 * k); W.setTime(t0 + (t1 - t0) * e); if (k >= 1) { timeAnim = null; store.h.time = t1; } };
+    W.busy(ms + 120);
+  }
+  function celebrate(on) {
+    if (on === ui.party) return;
+    const h = store.h, FD = FESTS[h.fest.f] || FESTS.diwali;
+    ui.party = on;
+    if (on) {
+      if (ui.walking) stopWalk();
+      if (!h.fest.on) store.change(h2 => { h2.fest.on = true; });
+      partyPrev = W.time; select(null);
+      ['dock', 'top'].forEach(i => $(i).hidden = true); $('party').hidden = false; $('ptitle').textContent = FD.greet;
+      drawGrid(); rebuild(); timeTo(19.7);
+      const R = Math.max(h.w, h.d), top = picks.reduce((m, p) => Math.max(m, p.box.max.y), 3), fz = h.d / 2 - 0.6;
+      fly(new T.Vector3(R * 0.85, top * 0.45 + 3.5, R * 1.65 + 6), new T.Vector3(0, top * 0.55 + 4, 0), 1200);
+      const fountains = [-1, 1].map(sd => { const gx = h.w / 2 + sd * h.w / 4; return new T.Vector3(sd * h.w / 4, surfaceY(h, 0, gx, h.d - 0.6), fz); });
+      W.celebrate(true, { colours: FD.sky, centre: new T.Vector3(0, 0, 0), span: R, top, fountains, onBoom: k => k === 'launch' ? sfx.launch() : sfx.boom(k) });
+      sfx.bell(); goals({ party: true, now: true });
+    } else {
+      W.celebrate(false); $('party').hidden = true; ['dock', 'top'].forEach(i => $(i).hidden = false);
+      timeTo(partyPrev); drawGrid(); rebuild();
+    }
+    options(); placePad();
+  }
+  $('partyb').onclick = () => celebrate(!ui.party); $('pstop').onclick = () => celebrate(false); $('pshot').onclick = () => shotMode(true);
+
+  // ---------- photo mode: no buttons in the way, any time of day, an optional caption
+  function shotMode(on) {
+    ui.shot = on; select(null);
+    if (on) { ['dock', 'top', 'cams', 'party'].forEach(i => $(i).hidden = true); $('shot').hidden = false; $('stime').value = W.time; clockShot(); }
+    else { $('shot').hidden = true; $('cams').hidden = false; if (ui.party) $('party').hidden = false; else ['dock', 'top'].forEach(i => $(i).hidden = false); }
+    drawGrid(); rebuild(); requestAnimationFrame(placePad);
+  }
+  const clockShot = () => { const t = +$('stime').value, hh = Math.floor(t), mm = Math.round((t - hh) * 60); $('sclock').textContent = `${(hh + 11) % 12 + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`; };
+  $('stime').oninput = () => { clockShot(); W.setTime(+$('stime').value); store.h.time = +$('stime').value; };
+  $('photob').onclick = () => shotMode(true); $('sclose').onclick = () => shotMode(false);
+  $('scap').onclick = () => { const b = $('scap'); b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); };
+  $('snap').onclick = capture;
+  function capture() {
+    sfx.shutter(); const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
+    const r = W.r, cw = W.canvas.clientWidth || innerWidth, ch = W.canvas.clientHeight || innerHeight;
+    const pr = Math.min(3, Math.max(r.getPixelRatio ? r.getPixelRatio() : 1, 2048 / Math.max(cw, ch)));
+    W.overlay.visible = false; r.setPixelRatio(pr); r.setSize(cw, ch, false); r.render(W.scene, W.cam);
+    const out = document.createElement('canvas'); out.width = W.canvas.width; out.height = W.canvas.height;
+    const x = out.getContext && out.getContext('2d');
+    if (x) x.drawImage(W.canvas, 0, 0);
+    W.overlay.visible = true; W.resize(); W.dirty();
+    const src = x ? out : W.canvas;
+    if (x && $('scap').getAttribute('aria-pressed') === 'true') caption(x, out.width, out.height);
+    src.toBlob(b => { if (!b) return toast('This browser would not take the photo.'); showPhoto(b); }, 'image/jpeg', 0.92);
+    goals({ photo: true, now: true });
+  }
+  function caption(x, w, h) {
+    const g = x.createLinearGradient(0, h * 0.7, 0, h); g.addColorStop(0, 'rgba(10,8,6,0)'); g.addColorStop(1, 'rgba(10,8,6,.7)'); x.fillStyle = g; x.fillRect(0, h * 0.7, w, h * 0.3);
+    const u = Math.min(w, h) / 100, F = store.h.fest, fest = F && F.on ? (FESTS[F.f] || FESTS.diwali).greet + '  ·  ' : '';
+    x.fillStyle = '#ffffff'; x.textBaseline = 'alphabetic'; x.shadowColor = 'rgba(0,0,0,.4)'; x.shadowBlur = u;
+    x.font = `800 ${Math.round(u * 6.5)}px "Schibsted Grotesk", system-ui, sans-serif`; x.fillText(store.h.name, u * 5, h - u * 10);
+    x.font = `600 ${Math.round(u * 2.8)}px "Schibsted Grotesk", system-ui, sans-serif`; x.fillText(fest + 'Built in First Brick', u * 5, h - u * 5);
+  }
+  function showPhoto(b) {
+    const url = URL.createObjectURL(b), file = typeof File === 'function' ? new File([b], 'first-brick.jpg', { type: 'image/jpeg' }) : null;
+    const box = el(`<div><img src="${url}" alt="Your photo" style="width:100%;border-radius:10px;display:block"><div style="display:flex;gap:8px;margin-top:12px"><button class="big" style="flex:1">Save</button><button class="sec" style="flex:1;background:var(--fill);color:var(--ink)">Share</button></div></div>`);
+    const [save, share] = box.querySelectorAll('button');
+    save.onclick = () => { const a = document.createElement('a'); a.href = url; a.download = (store.h.name || 'first-brick').replace(/[^\w -]/g, '') + '.jpg'; a.click(); toast('Photo saved'); };
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) share.onclick = () => navigator.share({ files: [file], title: store.h.name }).catch(() => {}); else share.hidden = true;
+    openSheet('Your photo', box);
+  }
+  // a small picture of the house for the list of saved houses
+  function thumb() {
+    try {
+      W.overlay.visible = false; W.r.render(W.scene, W.cam); W.overlay.visible = true; W.dirty();
+      const c = document.createElement('canvas'); c.width = 240; c.height = 150; const x = c.getContext('2d'); if (!x) return undefined;
+      const sw2 = W.canvas.width, sh2 = W.canvas.height, k = Math.max(240 / sw2, 150 / sh2), w = 240 / k, hh = 150 / k;
+      x.drawImage(W.canvas, (sw2 - w) / 2, (sh2 - hh) / 2, w, hh, 0, 0, 240, 150); return c.toDataURL('image/jpeg', 0.72);
+    } catch { return undefined; }
+  }
+  function goalsSheet() {
+    const d = Goals.done(), box = el(`<div><p class="note">${d.size} of ${Goals.GOALS.length} done. Goals count across all your houses.</p><div class="list goals"></div></div>`), L = box.querySelector('.goals');
+    for (const [id, n, t] of Goals.GOALS) L.append(el(`<div class="${d.has(id) ? 'got' : ''}"><b aria-hidden="true">${d.has(id) ? '✓' : ''}</b><span>${esc(n)}<small>${esc(t)}</small></span></div>`));
+    openSheet('Goals', box);
+  }
+
   // ---------- sheets
   const sheet = $('sheet');
   function openSheet(title, body) { $('shh').textContent = title; const b = $('sbody'); b.innerHTML = ''; b.append(body); if (!sheet.open) sheet.showModal(); }
@@ -437,7 +639,7 @@ export function start(opts = {}) {
       box.innerHTML = '';
       box.append(el('<h3>Where do you want to build?</h3>'));
       const pick = el('<div class="pick"></div>');
-      for (const [k, v] of Object.entries(SITES)) { const b = el(`<button aria-pressed="${k === site}"><b style="background:linear-gradient(160deg,${v.g},${k === 'beach' ? '#4aa3cf' : k === 'river' ? '#3f8fbf' : k === 'city' ? '#c9c4b8' : k === 'hill' ? '#3d6b2f' : '#a7c46a'})"></b><strong>${esc(v.n)}</strong><span>${esc(v.d)}</span></button>`); b.onclick = () => { site = k; draw(); }; pick.append(b); }
+      for (const [k, v] of Object.entries(SITES)) { const b = el(`<button aria-pressed="${k === site}"><b style="background:linear-gradient(160deg,${v.g},${k === 'beach' ? '#4aa3cf' : k === 'river' || k === 'lake' ? '#3f8fbf' : k === 'estate' ? '#2f5a22' : k === 'city' ? '#c9c4b8' : k === 'hill' ? '#3d6b2f' : '#a7c46a'})"></b><strong>${esc(v.n)}</strong><span>${esc(v.d)}</span></button>`); b.onclick = () => { site = k; draw(); }; pick.append(b); }
       box.append(pick);
       if (!changeOnly) {
         box.append(el('<h3>Plot size</h3>'));
@@ -460,15 +662,15 @@ export function start(opts = {}) {
   function homesSheet() {
     const box = el('<div></div>'), list = S.slots();
     const save = el('<button class="big" style="width:100%">Save this house</button>');
-    save.onclick = () => { if (S.saveSlot(store.h)) toast('Saved as ' + store.h.name); else toast('Saving is blocked in this browser.'); homesSheet(); };
+    save.onclick = () => { if (S.saveSlot(store.h, thumb())) { sfx.chime(); toast('Saved as ' + store.h.name); } else toast('Saving is blocked in this browser.'); homesSheet(); };
     if (!$('title').hidden) save.hidden = true;
     box.append(save);
     box.append(el(`<h3>${list.length ? 'Saved houses' : 'No saved houses yet'}</h3>`));
     const L = el('<div class="list"></div>');
     for (const s of list) {
-      const r = el(`<div><span>${esc(s.name)}</span><button>Open</button><button>Delete</button></div>`);
-      r.children[1].onclick = () => { if (!S.valid(s.data)) return toast('That save could not be read.'); store.load(JSON.parse(JSON.stringify(s.data))); begin(); sheet.close(); };
-      r.children[2].onclick = () => { S.deleteSlot(s.name); homesSheet(); };
+      const r = el(`<div>${s.pic ? `<img class="thumb" alt="" src="${esc(s.pic)}">` : ''}<span>${esc(s.name)}</span><button>Open</button><button>Delete</button></div>`);
+      const bt = r.querySelectorAll('button'); r.children[s.pic ? 2 : 1].onclick = () => { if (!S.valid(s.data)) return toast('That save could not be read.'); store.load(JSON.parse(JSON.stringify(s.data))); begin(); sheet.close(); };
+      bt[1].onclick = () => { S.deleteSlot(s.name); homesSheet(); };
       L.append(r);
     }
     box.append(L);
@@ -498,15 +700,21 @@ export function start(opts = {}) {
 <li><b>Floors</b>: pick G, 1, 2 or 3 at the top. Put stairs on the floor below, then build the next floor above them.</li>
 <li><b>Roof</b>: drag over your rooms. Choose pitched, hipped, sloping or a flat terrace. Turn changes the direction.</li>
 <li><b>Furniture and Garden</b>: tap to place. Tap a placed item, then drag it to move it or use Turn, Copy, Colour and Delete.</li>
-<li><b>Camera</b>: one finger turns the view in Look, Doors, Furniture and Garden. In the drawing tools use two fingers to turn and zoom.</li>
+<li><b>Camera</b>: drag the round knob at the bottom right to turn and tilt the view with one thumb. Hold + or − to zoom. The arrows button switches the knob to moving the view, and the house button resets it. One finger also turns the view in Look, Doors, Furniture and Garden.</li>
 <li><b>Walk</b>: the walking button on the right takes you inside. Stairs carry you up.</li>
+<li><b>Festive</b>: pick Diwali, Christmas, Sankranti, Onam or Eid. String lights, a toran or wreath and lamps go on every outside wall and door. Tap the plot to add diyas, rangoli, kandils and more.</li>
+<li><b>Celebrate</b>: the sparkle button turns the evening on, with fireworks and flower pots. Take a photo while it lasts.</li>
+<li><b>Photo mode</b>: the camera button hides the buttons, lets you pick the time of day, and saves a picture with your house's name.</li>
+<li><b>Edit</b>: copy a whole floor to the one above, or clear a floor. Double tap anywhere to look closer.</li>
 <li>Your house saves itself in this browser as you build. Use My houses to keep several.</li></ol>`));
   }
   function menuSheet() {
     const box = el('<div class="menu"></div>');
     const items = [
       ['New house', () => newHouseSheet(false)], ['My houses and saving', homesSheet], ['Rename this house', renameSheet], ['Change the land around it', () => newHouseSheet(true)],
-      ['Take a photo', photo], ['Picture quality', qualitySheet], ['How to build', helpSheet], ['Credits', credits],
+      ['Photo mode', () => { sheet.close(); shotMode(true); }], ['Celebrate tonight', () => { sheet.close(); celebrate(true); }],
+      [`Goals (${Goals.done().size} of ${Goals.GOALS.length})`, goalsSheet], ['Picture quality', qualitySheet], [`Sound: ${soundOn() ? 'on' : 'off'}`, () => { setSound(!soundOn()); S.put('fb2.snd', soundOn() ? '1' : '0'); menuSheet(); }],
+      ['How to build', helpSheet], ['Credits', credits],
     ];
     for (const [n, f] of items) { const b = el(`<button>${esc(n)}</button>`); b.onclick = f; box.append(b); }
     openSheet('Menu', box);
@@ -517,17 +725,13 @@ export function start(opts = {}) {
     openSheet('Rename', box);
   }
   function credits() { openSheet('Credits', el('<div><p class="note">3D with three.js (MIT licence). Text in Schibsted Grotesk (SIL Open Font Licence).</p><p class="note">First Brick is free to play. Your houses stay in your own browser.</p></div>')); }
-  function photo() {
-    sheet.close(); select(null);
-    requestAnimationFrame(() => { W.r.render(W.scene, W.cam); W.canvas.toBlob(b => { if (!b) return toast('This browser would not take the photo.'); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'first-brick.png'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3000); toast('Photo saved'); }); });
-  }
   $('menu').onclick = menuSheet; $('info').onclick = renameSheet;
-  $('undo').onclick = () => store.undo(); $('redo').onclick = () => store.redo();
+  $('undo').onclick = () => { if (store.undo()) sfx.undo(); }; $('redo').onclick = () => { if (store.redo()) sfx.undo(); };
 
   // ---------- starting
   function begin() {
-    $('title').hidden = true; ['top', 'dock', 'cams'].forEach(i => $(i).hidden = false);
-    const h = store.h; W.setSite(h.site, h.w, h.d); W.setTime(h.time ?? 16);
+    $('title').hidden = true; ['top', 'dock', 'cams', 'pad'].forEach(i => $(i).hidden = false); requestAnimationFrame(placePad);
+    const h = store.h; W.setSite(h.site, h.w, h.d); W.setWeather(h.weather || 'clear'); W.setTime(h.time ?? 16); rain(h.weather === 'rain');
     ui.level = 0; select(null); levels(); setTab(h.walls.length ? 'furn' : 'room'); aim();
     if (!h.walls.length) toast('Your plot is ready. Drag across it to draw your first room.');
   }

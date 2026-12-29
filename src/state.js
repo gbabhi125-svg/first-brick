@@ -4,16 +4,17 @@ import { WALLS, OPENINGS, ITEMS, SIZES, LEVELS, MATS, RATE } from './catalog.js'
 export const key = (x, z) => x + ',' + z;
 export function newHouse(site = 'flat', size = 1, name = 'My house') {
   const sz = SIZES[size] || SIZES[1];
-  return { v: 2, name, site, size, w: sz.w, d: sz.d, time: 16, floors: Array.from({ length: LEVELS }, () => ({})), open: Array.from({ length: LEVELS }, () => ({})), walls: [], opens: [], roofs: [], items: [], nid: 1 };
+  return { v: 2, name, site, size, w: sz.w, d: sz.d, time: 16, weather: 'clear', fest: newFest(), floors: Array.from({ length: LEVELS }, () => ({})), open: Array.from({ length: LEVELS }, () => ({})), walls: [], opens: [], roofs: [], items: [], nid: 1 };
 }
 
+export const newFest = () => ({ on: false, f: 'diwali', lights: true, door: true, side: true, pal: 'fest' });
 export function valid(h) {
   return h && h.v === 2 && Array.isArray(h.floors) && Array.isArray(h.walls) && Array.isArray(h.items) && h.w > 0 && h.d > 0;
 }
 export function repair(h) {
   while (h.floors.length < LEVELS) h.floors.push({});
   h.open = h.open || []; while (h.open.length < LEVELS) h.open.push({});
-  h.opens = h.opens || []; h.roofs = h.roofs || [];
+  h.opens = h.opens || []; h.roofs = h.roofs || []; h.fest = { ...newFest(), ...(h.fest || {}) }; if (!['clear', 'cloudy', 'rain'].includes(h.weather)) h.weather = 'clear';
   h.walls = h.walls.filter(w => WALLS[w.k]); h.items = h.items.filter(i => ITEMS[i.k]); h.opens = h.opens.filter(o => OPENINGS[o.k] && h.walls.some(w => w.id === o.w));
   return h;
 }
@@ -136,6 +137,32 @@ export function addCourtyard(h, l, x0, z0, x1, z1, fm = 'kota') {
   h.items.push({ id: h.nid++, k: 'tulsi', l, x: (a + b) / 2, z: (c + d) / 2, r: 0 });
 }
 
+// ---- whole floors
+// copies the floor, walls, doors and windows of level l onto the level above, and lifts its roofs to the new top
+export function copyFloorUp(h, l) {
+  if (l + 1 >= LEVELS) return false;
+  const up = l + 1, f = h.floors[l]; let n = 0;
+  for (const k in f) if (!(MATS[f[k]] && MATS[f[k]].g === 'ground')) { h.floors[up][k] = f[k]; n++; }
+  const walls = h.walls.filter(w => w.l === l && w.k !== 'compound' && w.k !== 'fence');
+  for (const w of walls) {
+    const nw = addWall(h, up, w.k, w.m, w.x1, w.z1, w.x2, w.z2, w.c); if (!nw) continue; n++;
+    for (const o of h.opens.filter(o => o.w === w.id)) { const k = o.k === 'door2' || o.k === 'slide' || o.k === 'arch' ? 'wide' : o.k; addOpening(h, nw.id, OPENINGS[k] ? k : o.k, o.t, o.c); }
+  }
+  for (const r of h.roofs) if (r.l === l) r.l = up;
+  for (const k in h.open[l] || {}) h.open[up][k] = 1;
+  return n > 0;
+}
+export function clearFloor(h, l) {
+  const ids = new Set(h.walls.filter(w => w.l === l).map(w => w.id));
+  h.walls = h.walls.filter(w => w.l !== l); h.opens = h.opens.filter(o => !ids.has(o.w));
+  h.floors[l] = {}; h.open[l] = {}; h.roofs = h.roofs.filter(r => r.l !== l); h.items = h.items.filter(i => i.l !== l);
+}
+// a door in the middle of a room's front wall (the side facing the road)
+export function frontDoor(h, l, a, b, d) {
+  const mid = (a + b) / 2, w = h.walls.find(w => w.l === l && horiz(w) && w.z1 === d && w.x1 <= mid - 0.6 && w.x2 >= mid + 0.6 && !WALLS[w.k].frame);
+  return w ? addOpening(h, w.id, 'door', mid - w.x1) : null;
+}
+
 // ---- roofs over a cell rectangle
 export function addRoof(h, l, x0, z0, x1, z1, k, m) {
   const a = Math.min(x0, x1), b = Math.max(x0, x1) + 1, c = Math.min(z0, z1), d = Math.max(z0, z1) + 1;
@@ -194,9 +221,10 @@ export class Store {
 export function put(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }
 export function get(k) { try { return localStorage.getItem(k); } catch { return null; } }
 export function slots() { try { return JSON.parse(get('fb2.slots') || '[]'); } catch { return []; } }
-export function saveSlot(h) {
-  const all = slots().filter(s => s.name !== h.name); all.unshift({ name: h.name, t: Date.now(), data: h });
-  return put('fb2.slots', JSON.stringify(all.slice(0, 12)));
+export function saveSlot(h, pic) {
+  const all = slots().filter(s => s.name !== h.name); all.unshift({ name: h.name, t: Date.now(), data: h, pic });
+  if (put('fb2.slots', JSON.stringify(all.slice(0, 12)))) return true;
+  return put('fb2.slots', JSON.stringify(all.slice(0, 12).map(s => ({ ...s, pic: undefined })))); // storage full: keep the houses, drop the pictures
 }
 export function deleteSlot(name) { put('fb2.slots', JSON.stringify(slots().filter(s => s.name !== name))); }
 export function autosaved() { try { const h = JSON.parse(get('fb2.auto')); return valid(h) ? repair(h) : null; } catch { return null; } }
