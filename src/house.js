@@ -75,7 +75,8 @@ function roomsOf(h, l, outdoor, X, Z) {
 export function buildHouse(h, opts = {}) {
   const top = opts.top ?? LEVELS - 1, cut = opts.cut ?? -1, roofTop = opts.roofs ?? LEVELS, only = opts.only, skip = opts.skip;
   const X = gx => gx - h.w / 2, Z = gz => gz - h.d / 2;
-  const bin = new Bin(), picks = [], lights = [], contacts = { blobs: [], bands: [] };
+  const bin = new Bin(), picks = [], lights = [], contacts = { blobs: [], bands: [] }, models = [], roofFaces = [];
+  const tiled = m => m === 'roof_mangalore' || m === 'roof_clay';
   const holes = stairHoles(h);
   // is this cell inside the house? Inside means a floor shut in by full walls: a verandah, balcony or courtyard that
   // opens to the garden counts as outside, so lamps, torans and sunshades go on the right face of each wall
@@ -303,6 +304,10 @@ export function buildHouse(h, opts = {}) {
       else for (const [ze, gz] of [[z1, r.z1], [z2, r.z2]]) bin.add(endMat(0, gz), tris([[[x1, y, ze], [x2, y, ze], [cx, y + rise, ze]]]));
       // ridge tiles along the top, and lights along both eaves
       bin.box(m, cx, y + rise + 0.04, cz, alongX ? len : 0.22, 0.1, alongX ? 0.22 : len);
+      if (tiled(m)) for (const sd of [-1, 1]) { // the two slopes, for rows of real curved tiles
+        const yt = y + rise + 0.1, ye2 = y + 0.1 - o * Math.tan(ang);
+        roofFaces.push({ m, pts: alongX ? [[cx - len / 2, yt, cz], [cx + len / 2, yt, cz], [cx + len / 2, ye2, cz + sd * half], [cx - len / 2, ye2, cz + sd * half]] : [[cx, yt, cz - len / 2], [cx, yt, cz + len / 2], [cx + sd * half, ye2, cz + len / 2], [cx + sd * half, ye2, cz - len / 2]] });
+      }
       // timber rafter ends under the overhang, and a fascia board along each eave
       const tn = Math.tan(ang), ymid = y + 0.06 - (o / 2) * tn - 0.11;
       for (const sd of [-1, 1]) {
@@ -323,6 +328,7 @@ export function buildHouse(h, opts = {}) {
       const A = [a, yb, c], Bp = [b, yb, c], Cp = [b, yb, d], D = [a, yb, d];
       const list = sx >= sz ? [[A, Bp, p2], [A, p2, p1], [D, p1, p2], [D, p2, Cp], [A, p1, D], [Bp, Cp, p2]] : [[A, D, p2], [A, p2, p1], [Bp, p1, p2], [Bp, p2, Cp], [A, p1, Bp], [D, Cp, p2]];
       bin.add(m, tris(list)); ymax = yt + 0.2;
+      if (tiled(m)) for (const t of list) roofFaces.push({ m, pts: t.map(p => [p[0], p[1] + 0.02, p[2]]) });
       // rafter ends under the overhang on all four sides, and fascia boards round the edge
       const tn = Math.tan(ang), ry = yb + (o / 2) * tn - 0.1;
       for (let u = x1 + 0.2; u <= x2 - 0.2; u += 0.6) { bin.add('timber', piece('b', 0, 0, 0, 0.07, 0.1, o + 0.15, -ang, 0, 0).translate(u, ry, z1 - o / 2)); bin.add('timber', piece('b', 0, 0, 0, 0.07, 0.1, o + 0.15, ang, 0, 0).translate(u, ry, z2 + o / 2)); }
@@ -361,6 +367,10 @@ export function buildHouse(h, opts = {}) {
       for (let s = 0; s < n; s++) add('kota', piece('b', 0, (s + 1) * rise / 2, d.d / 2 - (s + 0.5) * run, d.w, (s + 1) * rise, run));
       for (let s = 0; s <= n; s += 3) add('c:black', piece('b', d.w / 2 - 0.03, s * rise + 0.5, d.d / 2 - s * run, 0.03, 1.0, 0.03));
       add('c:black', piece('b', d.w / 2 - 0.03, 0, 0, 0.04, 0.04, Math.hypot(d.d, n * rise), Math.atan2(n * rise, d.d), 0, 0).translate(0, n * rise / 2 + 1.0, 0));
+    } else if (opts.models && opts.models.has(i.k) && !only) { // drawn by a real 3D model instead
+      models.push([i.k, wx, y, wz, rot, d.w, d.d]);
+      box = new T.Box3(new T.Vector3(-d.w / 2, 0, -d.d / 2), new T.Vector3(d.w / 2, i.k === 'plant' ? 1.1 : 0.9, d.d / 2)).applyMatrix4(new T.Matrix4().makeRotationY(rot).setPosition(wx, y, wz));
+      contacts.blobs.push([wx, y + 0.012, wz, d.w * 1.15 + 0.35, d.d * 1.15 + 0.35, rot]);
     } else {
       const P = putItem(i.k, i.c, rot, wx, y, wz);
       if (!d.flat && !d.hang && !d.wall) contacts.blobs.push([wx, y + 0.012, wz, d.w * 1.15 + 0.35, d.d * 1.15 + 0.35, rot]);
@@ -387,7 +397,7 @@ export function buildHouse(h, opts = {}) {
   }
   const group = new T.Group(); group.name = 'house';
   const rooms = only ? [] : outdoor.slice(0, top + 1).flatMap((o, l) => roomsOf(h, l, o, X, Z));
-  return { meshes: bin.merge(k => scaleOf(k.startsWith('c:') ? 'x' : k), shadeFor), picks, group, lights, rooms, contacts };
+  return { meshes: bin.merge(k => scaleOf(k.startsWith('c:') ? 'x' : k), shadeFor), picks, group, lights, rooms, contacts, models, roofFaces };
 }
 
 // soft shading: things darken a little toward the floor they stand on, as if the light gathers less there.

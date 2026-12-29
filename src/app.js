@@ -37,9 +37,9 @@ export function start(opts = {}) {
   let drag = null; // the item being dragged is drawn on its own so the house need not rebuild each frame
   function rebuild() {
     need = false;
-    const o = viewOpts(); if (drag) o.skip = drag.id;
+    const o = viewOpts(); if (drag) o.skip = drag.id; o.models = W.modelKinds();
     const r = buildHouse(store.h, o);
-    W.setHouse(r.meshes, r.lights); W.setRooms(r.rooms); W.setContacts(r.contacts); picks = r.picks; showSel(); stats();
+    W.setHouse(r.meshes, r.lights); W.setRooms(r.rooms); W.setContacts(r.contacts); W.setModels(r.models); W.setRoofTiles(r.roofFaces); picks = r.picks; showSel(); stats();
   }
   function startDrag(it) {
     drag = { id: it.id, x: it.x, z: it.z, group: new T.Group() };
@@ -54,7 +54,7 @@ export function start(opts = {}) {
   let goalT = 0;
   const goals = (extra = {}) => { clearTimeout(goalT); goalT = setTimeout(() => { const f = Goals.check(store.h, extra); if (f.length) { sfx.chime(); toast('Goal reached: ' + f.join(', ')); } }, extra.now ? 0 : 900); };
   store.on(why => { later(); if (why !== 'load') goals(); $('undo').disabled = !store.past.length; $('redo').disabled = !store.future.length; if (why === 'load' || why === 'undo') { if (ui.sel && !S.find(store.h, ui.sel)) select(null); if (W.weather !== (store.h.weather || 'clear')) { W.setWeather(store.h.weather || 'clear'); rain(store.h.weather === 'rain'); } } });
-  W.onChange(w => { if (w === 'land') W.setSite(store.h.site, store.h.w, store.h.d); if (w === 'materials') { W.setSite(store.h.site, store.h.w, store.h.d); rebuild(); } });
+  W.onChange(w => { if (w === 'models') rebuild(); if (w === 'land') W.setSite(store.h.site, store.h.w, store.h.d); if (w === 'materials') { W.setSite(store.h.site, store.h.w, store.h.d); rebuild(); } });
 
   function stats() {
     const t = S.totals(store.h);
@@ -337,7 +337,7 @@ export function start(opts = {}) {
   const sw = k => {
     const d = MATS[k]; if (!d) return `background:${COLOURS[k] || k}`;
     if (d.t && d.t.startsWith('p_')) { const u = swatch(d.t); return u ? `background:${d.c} url(${u}) center/cover` : `background:${d.c}`; }
-    return d.t ? `background:${d.c} url(tex/${d.t}.webp) center/180%` : `background:${d.c}`;
+    return d.t ? `background:${d.c} url(tex/${d.t}.webp?v=3) center/180%` : `background:${d.c}`;
   };
   function row(label, items, value, set) {
     const r = el(`<div class="row"><div class="scroll"><span class="lab">${esc(label)}</span></div></div>`), sc = r.lastChild;

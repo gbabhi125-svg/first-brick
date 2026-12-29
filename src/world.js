@@ -11,6 +11,13 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+// real 3D models for some pieces (CC0 and CC BY 4.0 from the Khronos glTF sample assets), from Light quality up
+const MODELS = { sofa: 'GlamVelvetSofa', armchair: 'SheenChair', chair: 'ChairDamaskPurplegold', plant: 'DiffuseTransmissionPlant', mango: '@broad', neem: '@oak', palm: '@palm' };
+// real photographed surfaces (from the three.js examples): colour, bump and roughness pictures
+const PHOTO = { brick_red: 'brick', brick_buff: 'brick', brick_white: 'brick', brick_char: 'brick', oak: 'oak' };
 import { makeTree, makeRock, windy } from './nature.js';
 
 export const TIERS = [
@@ -74,7 +81,8 @@ export class World {
       try {
         if (this.composer) this.composer.dispose();
         const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
-        this.composer = new EffectComposer(this.r); this.composer.addPass(new RenderPass(this.scene, this.cam));
+        let rt; try { rt = new T.WebGLRenderTarget(w, h, { type: T.HalfFloatType, samples: 4 }); } catch { rt = undefined; }
+        this.composer = new EffectComposer(this.r, rt); this.composer.addPass(new RenderPass(this.scene, this.cam));
         if (ao) { const g = new GTAOPass(this.scene, this.cam, w, h); g.blendIntensity = 0.85; g.updateGtaoMaterial({ radius: 0.6, distanceExponent: 2, thickness: 1.2, scale: 1 }); g.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 }); this.composer.addPass(g); }
         this.bloom = new UnrealBloomPass(new T.Vector2(256, 256), 0.3, 0.45, 0.95); this.composer.addPass(this.bloom); this.composer.addPass(new OutputPass());
         this.composerKey = want; this.resize(); this.setTime(this.time);
@@ -94,7 +102,7 @@ export class World {
     if (this.ambient && TIERS[this.tier].wind) this.cont = Math.max(this.cont, now + 100); // leaves and water move while looking around
     if (!(this.need || moving || now < this.cont)) { this.last = 0; return; }
     this.need = false;
-    this.wind.value = now / 1000; const rip = this.tex.get('p_ripple_n'); if (rip) { rip.offset.x = now * 0.000012; rip.offset.y = now * 0.000007; }
+    this.wind.value = now / 1000; const rip = this.tex.get('#water_n'); if (rip) { rip.offset.x = now * 0.000012; rip.offset.y = now * 0.000007; }
     this.draw();
     if (this.last) { this.frames.push(now - this.last); if (this.frames.length > 90) this.frames.shift(); }
     this.last = now;
@@ -146,9 +154,15 @@ export class World {
       const t = new T.CanvasTexture(cv); t.wrapS = t.wrapT = T.RepeatWrapping; if (!normal) t.colorSpace = T.SRGBColorSpace;
       t.anisotropy = Math.min(8, this.r.capabilities ? this.r.capabilities.getMaxAnisotropy() : 1); this.tex.set(k, t); return t;
     }
-    const t = this.loader.load('tex/' + k + '.webp', () => this.dirty(), undefined, () => {});
+    const t = this.loader.load('tex/' + k + '.webp?v=3', () => this.dirty(), undefined, () => {});
     t.wrapS = t.wrapT = T.RepeatWrapping; t.anisotropy = Math.min(8, this.r.capabilities ? this.r.capabilities.getMaxAnisotropy() : 1);
     if (!normal) t.colorSpace = T.SRGBColorSpace;
+    this.tex.set(k, t); return t;
+  }
+  texData(name) {
+    const k = '#' + name; if (this.tex.has(k)) return this.tex.get(k);
+    const t = this.loader.load('tex/' + name + '.webp?v=3', () => this.dirty(), undefined, () => {});
+    t.wrapS = t.wrapT = T.RepeatWrapping; t.anisotropy = this.r.capabilities ? this.r.capabilities.getMaxAnisotropy() : 1;
     this.tex.set(k, t); return t;
   }
   // materials by key: a MATS key, 'c:colour', or '#hex'
@@ -165,23 +179,97 @@ export class World {
     const grain = d && !d.t && q.tex ? (d.g === 'wall' ? 'p_plaster' : ['kota', 'redoxide', 'granite'].includes(key) ? 'p_slab' : null) : null;
     if (grain) { const gm = this.texture(grain); if (gm) { opt.map = gm; if (q.normal && d.g === 'wall') { opt.bumpMap = gm; opt.bumpScale = 1.2; } } }
     const map = d && d.t && q.tex ? this.texture(d.t) : null;
-    if (map) { opt.map = map; opt.color = '#ffffff'; if (q.normal && ['brick_red', 'brick_buff', 'brick_white', 'brick_char', 'laterite', 'oak', 'herring', 'paving', 'grass', 'roof_mangalore', 'timber'].includes(d.t)) opt.normalMap = this.texture(d.t === 'brick_buff' || d.t === 'brick_white' || d.t === 'brick_char' || d.t === 'brick_red' ? 'brick' : d.t === 'roof_mangalore' ? 'mangalore' : d.t, true); }
+    if (map) {
+      opt.map = map; opt.color = '#ffffff'; map.anisotropy = this.r.capabilities ? this.r.capabilities.getMaxAnisotropy() : 1;
+      if (q.normal && ['laterite', 'herring', 'paving', 'roof_mangalore', 'timber'].includes(d.t)) opt.normalMap = this.texture(d.t === 'roof_mangalore' ? 'mangalore' : d.t, true);
+      if (q.normal && PHOTO[d.t]) { const P = PHOTO[d.t]; opt.bumpMap = this.texData(P + '_b'); opt.bumpScale = P === 'brick' ? 4 : 1.5; if (q.std) opt.roughnessMap = this.texData(P + '_r'); }
+    }
     if (key === 'glass') Object.assign(opt, { transparent: true, opacity: q.std ? 0.3 : 0.42, depthWrite: false });
     if (key === 'pool' || key === 'water') {
       Object.assign(opt, { transparent: true, opacity: 0.85 });
-      if (q.std) { const n = this.texture('p_ripple', true); if (n) { n.repeat.set(1, 1); Object.assign(opt, { normalMap: n, normalScale: new T.Vector2(0.55, 0.55), color: key === 'pool' ? '#2f93c4' : '#2d6e8c', opacity: 0.9 }); } }
+      if (q.std) { const n = this.texData('water_n'); n.repeat.set(1, 1); Object.assign(opt, { normalMap: n, normalScale: new T.Vector2(0.7, 0.7), color: key === 'pool' ? '#2f93c4' : '#24607d', opacity: 0.92 }); }
     }
     if (q.std) {
       const shiny = key === 'glass' || key === 'water' || key === 'pool' ? 0.05 : (key.startsWith('marble') || key === 'granite' || key === 'onyx' || key === 'chess') ? 0.22 : key === 'steel' || key === 'gold' ? 0.32 : ['oak', 'walnut', 'herring', 'kota', 'redoxide', 'mosaic', 'athangudi'].includes(key) ? 0.5 : 0.88;
       Object.assign(opt, { roughness: shiny, metalness: key === 'steel' || key === 'gold' ? 0.8 : key === 'glass' ? 0.2 : 0 });
-      if (shiny >= 0.5 && key !== 'pool' && key !== 'water') { const rm = this.texture('p_rough', true); if (rm) { opt.roughnessMap = rm; opt.roughness = Math.min(1, shiny + 0.08); } }
-      m = new T.MeshStandardMaterial(opt);
+      if (PHOTO[d && d.t] && opt.roughnessMap) opt.roughness = 1;
+      else if (shiny >= 0.5 && key !== 'pool' && key !== 'water') { const rm = this.texture('p_rough', true); if (rm) { opt.roughnessMap = rm; opt.roughness = Math.min(1, shiny + 0.08); } }
+      // polished stone on High and Ultra gets a clear lacquer-like shine
+      m = q.bloom && ['marble', 'marble_green', 'granite', 'onyx', 'athangudi', 'chess', 'mosaic'].includes(key) ? new T.MeshPhysicalMaterial({ ...opt, clearcoat: 0.7, clearcoatRoughness: 0.12 }) : new T.MeshStandardMaterial(opt);
     }
     else m = new T.MeshLambertMaterial(opt);
     if (key === 'glass' || key === 'glow') { m.emissive = new T.Color(key === 'glow' ? '#ffcf7a' : '#ffb85c'); m.emissiveIntensity = key === 'glow' ? 0.15 + this.night * 1.4 : this.night * 0.85; }
     m.userData.key = key; this.mats.set(ck, m); return m;
   }
 
+  modelKinds() { return TIERS[this.tier].std && this.r.isWebGLRenderer ? new Set(Object.keys(MODELS)) : null; }
+  model(k) {
+    this.gltf = this.gltf || new Map(); if (this.gltf.has(k)) return this.gltf.get(k);
+    if (MODELS[k][0] === '@') { // garden trees: the same rounded trees as the land, not a ball on a stick
+      const t = makeTree(MODELS[k].slice(1), k.length + 4), leaf = this.mat('leaf', true).clone(), bark = this.mat('bark', true).clone(); leaf.color.set('#ffffff'); bark.color.set('#ffffff');
+      if (TIERS[this.tier].wind) windy(leaf, this.wind);
+      const s = new T.Group(); for (const [g, m] of [[t.wood, bark], [t.leaves, leaf]]) { const me = new T.Mesh(g, m); me.castShadow = me.receiveShadow = true; s.add(me); }
+      const b = new T.Box3().setFromObject(s), sz = b.getSize(new T.Vector3()); b.min.x = -1.2; b.max.x = 1.2; b.min.z = -1.2; b.max.z = 1.2; if (k === 'palm') { b.min.x = b.min.z = -0.4; b.max.x = b.max.z = 0.4; } void sz;
+      const p = Promise.resolve({ s, b }); this.gltf.set(k, p); return p;
+    }
+    if (!this.gl) { this.gl = new GLTFLoader(); this.gl.setMeshoptDecoder(MeshoptDecoder); }
+    const p = this.gl.loadAsync('models/' + MODELS[k] + '.glb').then(g => {
+      const s = g.scene; s.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      const b = new T.Box3().setFromObject(s); return { s, b };
+    }).catch(() => null);
+    this.gltf.set(k, p); return p;
+  }
+  setModels(list) {
+    const gen = this.modelGen = (this.modelGen || 0) + 1;
+    if (!this.modelGroup) { this.modelGroup = new T.Group(); this.scene.add(this.modelGroup); }
+    if (!list || !list.length) { this.modelGroup.clear(); this.dirty(); return; }
+    Promise.all(list.map(([k]) => this.model(k))).then(res => {
+      if (gen !== this.modelGen) return;
+      this.modelGroup.clear();
+      res.forEach((m, i) => {
+        if (!m) return; const [, x, y, z, rot, w, d] = list[i], sz = m.b.getSize(new T.Vector3()), c = m.b.getCenter(new T.Vector3());
+        const k = Math.min(w / Math.max(0.01, sz.x), d / Math.max(0.01, sz.z)) * 1.05, o = m.s.clone(true), g = new T.Group();
+        o.position.set(-c.x * k, -m.b.min.y * k, -c.z * k); o.scale.setScalar(k); g.add(o); g.position.set(x, y, z); g.rotation.y = rot; this.modelGroup.add(g);
+      });
+      this.dirty();
+    });
+  }
+  // Mangalore and clay roofs: rows of real curved tiles laid over the slope (Light quality and up)
+  setRoofTiles(faces) {
+    if (this.tiles) { this.tiles.forEach(t => { this.scene.remove(t); t.dispose && t.dispose(); }); }
+    this.tiles = [];
+    if (!faces || !faces.length || this.tier < 1) return;
+    if (!this.tileGeo) {
+      const pos = [], idx = [], N = 8, r = 0.15, th = 0.72, L = 0.4;
+      for (let j = 0; j <= 1; j++) for (let i = 0; i <= N; i++) { const a = -th + (2 * th * i) / N; pos.push(Math.sin(a) * r, Math.cos(a) * r - Math.cos(th) * r, (j - 0.5) * L); }
+      for (let i = 0; i < N; i++) { const a = i, b = i + 1, c2 = i + N + 1, d2 = i + N + 2; idx.push(a, c2, b, b, c2, d2); }
+      const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); this.tileGeo = g;
+    }
+    const byMat = new Map(); for (const f of faces) { if (!byMat.has(f.m)) byMat.set(f.m, []); byMat.get(f.m).push(f); }
+    const v3 = a => new T.Vector3(a[0], a[1], a[2]);
+    for (const [m, list] of byMat) {
+      const spots = [];
+      for (const f of list) {
+        const P = f.pts.map(v3), n = new T.Vector3().subVectors(P[1], P[0]).cross(new T.Vector3().subVectors(P[2], P[0])).normalize(); if (n.y < 0) n.negate(); if (n.y > 0.995) continue;
+        const down = new T.Vector3(0, -1, 0).projectOnPlane(n).normalize(), along = new T.Vector3().crossVectors(n, down).normalize(), o = P[0];
+        const uv = P.map(p => { const d = p.clone().sub(o); return [d.dot(along), d.dot(down)]; }), us = uv.map(a => a[0]), vs = uv.map(a => a[1]);
+        const inside = (u, v) => { let c = false; for (let i = 0, j = uv.length - 1; i < uv.length; j = i++) { const [xi, yi] = uv[i], [xj, yj] = uv[j]; if ((yi > v) !== (yj > v) && u < (xj - xi) * (v - yi) / (yj - yi) + xi) c = !c; } return c; };
+        const M = new T.Matrix4().makeBasis(along, n, down);
+        for (let v = Math.min(...vs) + 0.2; v <= Math.max(...vs) - 0.1; v += 0.34) for (let u = Math.min(...us) + 0.13; u <= Math.max(...us) - 0.1; u += 0.235) {
+          if (!inside(u, v) || !inside(u - 0.1, v) || !inside(u + 0.1, v)) continue;
+          spots.push([o.clone().addScaledVector(along, u).addScaledVector(down, v).addScaledVector(n, 0.035), M]);
+        }
+      }
+      if (!spots.length || spots.length > 12000) continue;
+      const d = MATS[m], mat = new T.MeshStandardMaterial({ color: d.c, roughness: 0.82, side: T.DoubleSide, envMapIntensity: 0.8 });
+      const rm = this.texture('p_rough', true); if (rm) mat.roughnessMap = rm;
+      const im = new T.InstancedMesh(this.tileGeo, mat, spots.length), tilt = new T.Matrix4().makeRotationX(-0.07), S = new T.Matrix4(), c = new T.Color();
+      let seed = 3; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      spots.forEach(([p, M], i) => { S.copy(M).multiply(tilt).setPosition(p); im.setMatrixAt(i, S); const k = 0.82 + rnd() * 0.3; c.setRGB(k, k * (0.97 + rnd() * 0.05), k * (0.95 + rnd() * 0.05)); if (rnd() < 0.05) c.multiply(new T.Color(0.75, 0.82, 0.62)); im.setColorAt(i, c); });
+      im.castShadow = TIERS[this.tier].shadow > 0; im.receiveShadow = true; im.frustumCulled = false; this.scene.add(im); this.tiles.push(im);
+    }
+    this.dirty();
+  }
   // soft contact shadows: one batch of blobs under furniture and pillars, one of strips along the foot of walls
   setContacts(c) {
     for (const k of ['cBlobs', 'cBands']) if (this[k]) { this.scene.remove(this[k]); this[k].geometry.dispose(); this[k] = null; }
@@ -259,7 +347,7 @@ export class World {
     const a = (t - 6) / 12 * Math.PI, el = Math.sin(a), day = cl((el + 0.12) / 0.4);
     const dusk = day * cl(1 - el / 0.4) * cl((el + 0.15) / 0.15);
     this.night = 1 - day;
-    const R = Math.max(this.size || 20, 20);
+    const R = Math.max((this.size || 20) * 0.8 + 5, 14);
     const sunDir = new T.Vector3(Math.cos(a), el * 0.8, 0.55).normalize(), moonDir = new T.Vector3(-0.55, 0.7, -0.45).normalize();
     const lit = el > -0.06 ? new T.Vector3(Math.cos(a), Math.max(0.2, el * 0.8), 0.55).normalize() : moonDir;
     this.sun.position.copy(lit).multiplyScalar(R * 1.9);
