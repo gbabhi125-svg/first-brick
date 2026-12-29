@@ -34,6 +34,15 @@ export class World {
     this.canvas = canvas;
     const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
     this.mobile = coarse;
+    if (coarse && !TIERS.phone) {
+      // phones: fewer pixels, smaller shadow maps, less grass, no constant animation below Ultra
+      TIERS.phone = true;
+      Object.assign(TIERS[0], { pr: 1 });
+      Object.assign(TIERS[1], { pr: 1.25, shadow: 1024, normal: false, grass: 1800 });
+      Object.assign(TIERS[2], { pr: 1.5, shadow: 1024, wind: false, grass: 3000 });
+      Object.assign(TIERS[3], { pr: 1.75, shadow: 2048, wind: false, grass: 4500 });
+      Object.assign(TIERS[4], { pr: 2, shadow: 2048, grass: 7000 });
+    }
     this.r = makeRenderer ? makeRenderer(canvas) : new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     this.r.outputColorSpace = T.SRGBColorSpace;
     this.r.toneMapping = T.ACESFilmicToneMapping; this.r.toneMappingExposure = 1.12;
@@ -77,7 +86,7 @@ export class World {
   draw() {
     const q = TIERS[this.tier];
     // soft shadows in corners and under furniture (ambient occlusion) on Ultra, and on High with a computer
-    const ao = !!(q.ao || q.bloom), want = q.bloom ? (ao ? 'ao' : 'bloom') : '';
+    const ao = !!(q.ao || (q.bloom && !this.mobile)), want = q.bloom ? (ao ? 'ao' : 'bloom') : '';
     if (want && this.r.isWebGLRenderer && this.composerKey !== want && !this.noBloom) {
       try {
         if (this.composer) this.composer.dispose();
@@ -115,18 +124,19 @@ export class World {
   fps(min = 20) { const f = this.frames.slice(-40); if (f.length < min) return 0; const s = f.slice().sort((a, b) => a - b); return 1000 / s[Math.floor(s.length * 0.6)]; }
   watch(now) {
     if (!this.auto || this.measuring) return;
-    if (now - (this.checked || 0) < 2500) return;
-    const f = this.fps(); if (!f) return;
+    if (now - (this.checked || 0) < (this.mobile ? 1500 : 2500)) return;
+    const f = this.fps(this.mobile ? 12 : 20); if (!f) return;
     this.checked = now;
-    if (f < 30 && this.tier > 0) { this.setTier(this.tier - 1); this.dropped = true; this.frames = []; }
+    if (f < (this.mobile ? 40 : 30) && this.tier > 0) { this.setTier(this.tier - 1); this.dropped = true; this.frames = []; }
   }
   // measures a few frames at each tier, going up while it stays smooth
   async benchmark(maxTier, onStep) {
     this.auto = true; this.measuring = true;
     for (let tier = this.tier; ; ) {
-      this.frames = []; this.busy(1200);
-      await new Promise(r => setTimeout(r, 1200));
-      const f = this.fps(4); if (onStep) onStep(tier, f);
+      this.busy(900); await new Promise(r => setTimeout(r, 800)); // the first frames after a change include building shaders
+      this.frames = []; this.busy(2000);
+      await new Promise(r => setTimeout(r, 1900));
+      const f = this.fps(8); if (onStep) onStep(tier, f);
       if (!f) break;
       if (f < 30 && tier > 0) { this.setTier(tier - 1); break; }
       if (f >= 55 && tier < maxTier) { tier++; this.setTier(tier); continue; }
@@ -207,7 +217,8 @@ export class World {
     m.userData.key = key; this.mats.set(ck, m); return m;
   }
 
-  modelKinds() { return TIERS[this.tier].std && this.r.isWebGLRenderer ? new Set(Object.keys(MODELS)) : null; }
+  // real 3D furniture models: from Light on computers, from Balanced on phones
+  modelKinds() { return TIERS[this.tier].std && this.r.isWebGLRenderer && (!this.mobile || this.tier >= 2) ? new Set(Object.keys(MODELS)) : null; }
   model(k) {
     this.gltf = this.gltf || new Map(); if (this.gltf.has(k)) return this.gltf.get(k);
     if (MODELS[k][0] === '@') { // garden trees: the same rounded trees as the land, not a ball on a stick
@@ -243,7 +254,7 @@ export class World {
   setRoofTiles(faces) {
     if (this.tiles) { this.tiles.forEach(t => { this.scene.remove(t); t.dispose && t.dispose(); }); }
     this.tiles = [];
-    if (!faces || !faces.length || this.tier < 1) return;
+    if (!faces || !faces.length || this.tier < (this.mobile ? 3 : 1)) return;
     if (!this.tileGeo) {
       const pos = [], idx = [], N = 8, r = 0.15, th = 0.72, L = 0.4;
       for (let j = 0; j <= 1; j++) for (let i = 0; i <= N; i++) { const a = -th + (2 * th * i) / N; pos.push(Math.sin(a) * r, Math.cos(a) * r - Math.cos(th) * r, (j - 0.5) * L); }
@@ -427,7 +438,7 @@ export class World {
   }
   // Dollhouse view: the land and sky give way to a clean studio backdrop, soft even light and a shadow on an unseen floor
   // ---------- Render: a still picture traced with real bouncing light (three-gpu-pathtracer, MIT)
-  canRender() { return !!(TIERS[this.tier].std && this.r.isWebGLRenderer && this.r.capabilities && this.r.capabilities.isWebGL2 !== false); }
+  canRender() { return !!(TIERS[this.tier].std && (!this.mobile || this.tier >= 2) && this.r.isWebGLRenderer && this.r.capabilities && this.r.capabilities.isWebGL2 !== false); }
   async renderStill(onProgress) {
     if (this.pt) return;
     const lib = await import('three-gpu-pathtracer');
@@ -435,9 +446,9 @@ export class World {
     if (!this.ptr) {
       const p = this.ptr = new lib.WebGLPathTracer(this.r);
       p.renderDelay = 0; p.minSamples = 1; p.fadeDuration = 250; p.rasterizeScene = false; p.dynamicLowRes = false;
-      p.tiles.set(this.mobile ? 3 : 2, this.mobile ? 3 : 2); p.bounces = this.mobile ? 4 : 7; p.filterGlossyFactor = 0.5;
-      if (p.textureSize) p.textureSize.set(this.mobile ? 512 : 1024, this.mobile ? 512 : 1024);
-      p.renderScale = this.mobile ? 0.8 : 1;
+      p.tiles.set(this.mobile ? 4 : 2, this.mobile ? 4 : 2); p.bounces = this.mobile ? 3 : 7; p.filterGlossyFactor = 0.5;
+      if (p.textureSize) p.textureSize.set(this.mobile ? 256 : 1024, this.mobile ? 256 : 1024);
+      p.renderScale = this.mobile ? 0.6 : 1;
       this.ptDenoise = new FullScreenQuad(new lib.DenoiseMaterial());
       this.ptLib = lib;
     }
@@ -450,7 +461,7 @@ export class World {
       if (bad) { o.visible = false; keep.hidden.push(o); if (o.isInstancedMesh && !Array.isArray(m) && !m.isShaderMaterial) inst.push(o); }
     });
     // many-copy meshes (trees, roof tiles, rocks, grass) are copied out as plain meshes so they appear in the picture
-    let budget = this.mobile ? 250000 : 700000;
+    let budget = this.mobile ? 120000 : 700000;
     for (const o of inst) {
       const g0 = o.geometry, per = (g0.index ? g0.index.count : g0.attributes.position.count) / 3, n = o.count;
       if (!n || per * n > budget) continue; budget -= per * n;
@@ -472,7 +483,7 @@ export class World {
       this.scene.background = sky; this.scene.environment = rt && rt.raw ? rt.raw : sky; const nm = this.hdriFor(); this.scene.environmentIntensity = rt && rt.raw ? (nm === 'night' ? 0.25 : nm === 'dawn' ? 0.6 : 0.75) : 0.35;
     }
     this.scene.fog = null; this.ctl.enabled = false;
-    this.pt = { keep, start: performance.now(), onProgress, goal: this.mobile ? 96 : 320, limit: this.mobile ? 30000 : 40000 };
+    this.pt = { keep, start: performance.now(), onProgress, goal: this.mobile ? 64 : 320, limit: this.mobile ? 20000 : 40000 };
     try { this.ptr.setScene(this.scene, this.cam); this.ptr.reset(); }
     catch (e) { this.stopRender(); throw e; }
     return new Promise(res => { this.pt.done = res; });
@@ -551,6 +562,11 @@ export class World {
   skyEnv(now) {
     const q = TIERS[this.tier];
     if (!q.std || !this.r.isWebGLRenderer) { if (this.scene.environment) { this.scene.environment = null; this.hemiK = 1; } return; }
+    if (this.mobile && this.tier < 3) {
+      // phones below High: the light, built-in room light, no photographed sky to download and process
+      try { if (!this.pmrem) this.pmrem = new T.PMREMGenerator(this.r); if (!this.roomEnv) this.roomEnv = this.pmrem.fromScene(new RoomEnvironment(), 0.04); this.scene.environment = this.roomEnv.texture; this.scene.environmentIntensity = 0.65 * (1 - this.night * 0.7); } catch { /* sky light only */ }
+      return;
+    }
     if (!this.noHdri) {
       const name = this.hdriFor();
       if (!this.scene.environment || this.scene.environment === (this.envRT && this.envRT.texture)) {

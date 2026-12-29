@@ -36,7 +36,7 @@ export function start(opts = {}) {
     const cut = all ? -1 : (ui.cut === null ? auto : ui.cut) ? ui.level : -1;
     return { top: all ? LEVELS - 1 : ui.level, cut, roofs: all ? LEVELS : ui.tab === 'roof' ? ui.level + 1 : ui.level };
   }
-  let lastRooms = [];
+  let lastRooms = []; const SPIN = new T.Vector3(), UP = new T.Vector3(0, 1, 0);
   let drag = null; // the item being dragged is drawn on its own so the house need not rebuild each frame
   function rebuild() {
     need = false;
@@ -395,7 +395,7 @@ export function start(opts = {}) {
   let rendering = false, hidByRender = [];
   async function renderPic() {
     if (rendering || W.pt) return;
-    if (!W.canRender()) { toast('Render needs the Light quality level or higher. You can change it in Look, Quality.'); return; }
+    if (!W.canRender()) { toast(W.mobile ? 'Render needs Balanced quality or higher on a phone. You can change it in Look, Quality.' : 'Render needs the Light quality level or higher. You can change it in Look, Quality.'); return; }
     rendering = true; select(null); ui.dollSpin = false; W.overlay.visible = false;
     hidByRender = ['dbar', 'shot', 'dock', 'cams', 'top'].filter(i => !$(i).hidden); hidByRender.forEach(i => $(i).hidden = true);
     $('rbar').hidden = false; $('rstop').hidden = false; $('rback').hidden = true; $('rtxt').textContent = 'Getting the light ready';
@@ -667,7 +667,7 @@ export function start(opts = {}) {
     if (timeAnim) timeAnim(now);
     padFrame(now);
     if (ui.top && !anim) { sph.setFromVector3(W.cam.position.clone().sub(W.ctl.target)); if (sph.phi > 0.45) setTop(false, false); }
-    if ((ui.doll || ui.film != null) && ui.dollSpin && !anim && !pointers.size && !W.pt) { const dt = Math.min(0.05, (now - (walk.spin || now)) / 1000), d = W.cam.position.clone().sub(W.ctl.target); walk.spin = now; d.applyAxisAngle(new T.Vector3(0, 1, 0), dt * 0.1); W.cam.position.copy(W.ctl.target).add(d); W.ctl.update(); W.busy(100); } else walk.spin = 0;
+    if ((ui.doll || ui.film != null) && ui.dollSpin && !anim && !pointers.size && !W.pt) { const dt = Math.min(0.05, (now - (walk.spin || now)) / 1000), d = SPIN.copy(W.cam.position).sub(W.ctl.target); walk.spin = now; d.applyAxisAngle(UP, dt * 0.1); W.cam.position.copy(W.ctl.target).add(d); W.ctl.update(); W.busy(100); } else walk.spin = 0;
     if (ui.party && !ui.shot && !anim && !pointers.size && !ui.walking) { const dt = Math.min(0.05, (now - (walk.spin || now)) / 1000), d = W.cam.position.clone().sub(W.ctl.target); d.applyAxisAngle(new T.Vector3(0, 1, 0), dt * 0.07); W.cam.position.copy(W.ctl.target).add(d); }
     walk.spin = now;
     if (!ui.walking) return;
@@ -874,14 +874,14 @@ export function start(opts = {}) {
 
   function setQuality(k) {
     S.put('fb2.q', k);
-    if (k === 'auto') { W.lock = false; W.setTier(1); W.benchmark(W.mobile ? 3 : 4).then(() => { if (ui.tab === 'view') options(); }); }
+    if (k === 'auto') { W.lock = false; W.setTier(W.mobile ? 0 : 1); W.benchmark(W.mobile ? 2 : 4).then(() => { if (ui.tab === 'view') options(); }); }
     else { W.auto = false; W.setTier(+k); toast(TIERS[+k].n + (+k >= 3 ? ': glow, moving leaves and water, warm lamps at night' : +k === 0 ? ': fastest' : '')); }
   }
   function qualitySheet() {
     const box = el('<div></div>'), cur = S.get('fb2.q') || 'auto';
     box.append(el(`<p class="note">Showing: ${TIERS[W.tier].n}. Auto starts light and goes sharper when your device keeps up${W.dropped ? '. It stepped down once because things got slow.' : '.'}</p>`));
     const r = el('<div class="scroll" style="padding:0;flex-wrap:wrap"></div>');
-    [['auto', 'Auto'], ...TIERS.map((t, i) => [String(i), t.n])].forEach(([k, n]) => { const b = el(`<button class="chip" aria-pressed="${k === cur}">${n}</button>`); b.onclick = () => { S.put('fb2.q', k); if (k === 'auto') { W.lock = false; W.setTier(1); W.benchmark(W.mobile ? 3 : 4).then(() => qualitySheet()); } else { W.auto = false; W.setTier(+k); } qualitySheet(); }; r.append(b); });
+    [['auto', 'Auto'], ...TIERS.map((t, i) => [String(i), t.n])].forEach(([k, n]) => { const b = el(`<button class="chip" aria-pressed="${k === cur}">${n}</button>`); b.onclick = () => { S.put('fb2.q', k); if (k === 'auto') { W.lock = false; W.setTier(W.mobile ? 0 : 1); W.benchmark(W.mobile ? 2 : 4).then(() => qualitySheet()); } else { W.auto = false; W.setTier(+k); } qualitySheet(); }; r.append(b); });
     box.append(r);
     box.append(el('<p class="note">If it ever feels slow, pick Light or Lightest.</p>'));
     openSheet('Picture quality', box);
@@ -945,7 +945,7 @@ export function start(opts = {}) {
   let spin = true; const t0 = performance.now();
   const prevFrame = W.onFrame; W.onFrame = now => { if (spin && !$('title').hidden) { const a = (now - t0) / 9000; W.cam.position.set(Math.sin(a) * 28, 14, Math.cos(a) * 28); W.ctl.target.set(0, 0, 0); W.busy(100); } else spin = false; prevFrame(now); };
   const q = S.get('fb2.q') || 'auto';
-  if (q === 'auto') { W.setTier(1); setTimeout(() => W.benchmark(W.mobile ? 3 : 4), 400); } else { W.auto = false; W.setTier(+q); }
+  if (q === 'auto') { W.setTier(W.mobile ? 0 : 1); setTimeout(() => W.benchmark(W.mobile ? 2 : 4), 600); } else { W.auto = false; W.setTier(+q); }
   return app;
 }
 
