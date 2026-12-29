@@ -11,6 +11,8 @@ Build your own house in the browser. Pick your land, then place every room, wall
 - **Controls**: a slim rail of buttons on the right edge: drone view straight down, cut-away, zoom in and out, reset, four small arrows that slide the house up, down, left or right on the screen, and a small knob that turns the view gently (in drone view it moves the map). Arrow keys and + / − on a laptop, plus the usual drag and pinch.
 - **Weather**: clear, cloudy or monsoon rain with thunder and lightning, and a time-lapse that plays the whole day.
 - **Look**: a sky that changes from sunrise to sunset to a starry night, glowing lamps and windows after dark, cut-away walls, drone view, double tap to look closer, walk inside, and a Quality row (Auto, Lightest to Ultra).
+- **Describe your home**: type what you want ("3BHK Kerala style house with a pooja room and a car near the beach") and it is built for you: bedrooms with their own bathrooms, living, dining, kitchen, pooja, study, home theatre, utility, guest bath, floors and stairs, verandah and balcony, style, wall colour, floor, roof, furniture and garden pieces, the land and a festival. It reads the words it knows, with no AI service, and everything it builds can be changed.
+- **Himalayas**: a mountain meadow with Himalayan pines, boulders, snowy peaks all around and mountain haze.
 - **Land and nature**: rounded trees with curved trunks (leafy, coffee-estate oak or coconut palm by site), rolling ground with greener and drier patches and worn earth near the plot, thousands of grass blades with wild flowers.
 - **Photo mode**: hides the buttons, lets you pick the time of day, and saves a picture with your house's name on it.
 - **Goals**: 13 small goals for new builders.
@@ -18,7 +20,7 @@ Build your own house in the browser. Pick your land, then place every room, wall
 
 ## Smooth on any device
 
-Rendering only happens when something changes (only a celebration and rain draw every frame). Each house is drawn with a handful of merged meshes. Edges are smoothed on every device, walls are softly shaded toward the floor, and a soft shadow sits under the house when real shadows are off. On High and Ultra the sky lights and reflects off marble, brass, glass and water. Quality starts light and steps up only when the device keeps a smooth frame rate, and steps down if it gets slow. On High and Ultra there is also a soft glow on lights, leaves and grass that sway in the wind, rippling reflective water, and warm lamps in the biggest rooms after dark. Plain walls and stone floors get a fine plaster or stone grain from Light up, real shadows start at Light, and Balanced adds shiny marble, brass and glass with reflections. Players can also pick a level in Menu, Picture quality.
+Rendering only happens when something changes (only a celebration and rain draw every frame). Each house is drawn with a handful of merged meshes. Edges are smoothed on every device, walls are softly shaded toward the floor, and a soft shadow sits under the house when real shadows are off. On High and Ultra the sky lights and reflects off marble, brass, glass and water. Quality starts light and steps up only when the device keeps a smooth frame rate, and steps down if it gets slow. On High and Ultra there is also a soft glow on lights, leaves and grass that sway in the wind, rippling reflective water, and warm lamps in the biggest rooms after dark. From Balanced up, light and reflections come from real photographed skies (CC0 HDRIs) that change with the time of day, and Ultra (and High on a computer) adds soft shading in corners and under furniture. Plain walls and stone floors get a fine plaster or stone grain from Light up, real shadows start at Light, and Balanced adds shiny marble, brass and glass with reflections. Players can also pick a level in Menu, Picture quality.
 
 ## Run it on your computer
 
@@ -37,6 +39,7 @@ npx serve .
 | `src/geom.js` | Fast geometry building and merging |
 | `src/house.js` | Turns the house data into meshes |
 | `src/world.js` | Renderer, camera, light, sky, land, night glows, fireworks, glow (bloom) and adaptive quality |
+| `src/describe.js` | Reads a description and builds the house from it |
 | `src/nature.js` | Rounded trees and palms, and the wind that sways their leaves |
 | `src/app.js` | Tools, touch and mouse, menus, walking, celebrating and photo mode |
 | `src/proc.js` | Pictures drawn in the browser: tiles, stone, rangoli, kolam, pookalam, glows, sun, moon, clouds |

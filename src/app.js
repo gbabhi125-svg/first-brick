@@ -3,6 +3,7 @@ import * as T from 'three';
 import { MATS, matsOf, COLOURS, WALLS, OPENINGS, ROOFS, SITES, SIZES, CATS, ITEMS, LEVELS, LEVEL_H, WALL_H, PLINTH, baseY, isDoor, FESTS, LIGHTSETS } from './catalog.js';
 import * as S from './state.js';
 import { buildHouse, surfaceY } from './house.js';
+import { build as describeBuild, EXAMPLES } from './describe.js';
 import { World, TIERS } from './world.js';
 import { swatch } from './proc.js';
 import { sfx, wake, setSound, soundOn, rain } from './sound.js';
@@ -516,7 +517,7 @@ export function start(opts = {}) {
     if (ui.party) celebrate(false);
     if (ui.shot) shotMode(false);
     ui.walking = true; select(null); $('walk').hidden = false; ['dock', 'cams', 'top'].forEach(i => $(i).hidden = true); W.ctl.enabled = false;
-    const h = store.h; walk.pos = new T.Vector3(0, 0, h.d / 2 + 3); walk.y = groundAt(0, walk.pos.z, 0); walk.yaw = 0; walk.pitch = -0.05; walk.saved = [W.cam.position.clone(), W.ctl.target.clone()];
+    const h = store.h; walk.pos = new T.Vector3(0, 0, h.d / 2 + 3); walk.y = groundAt(0, walk.pos.z, 0); walk.yaw = walk.tyaw = 0; walk.pitch = walk.tpitch = -0.05; walk.vel = new T.Vector2(); walk.phase = 0; walk.saved = [W.cam.position.clone(), W.ctl.target.clone()];
     W.cam.fov = 70; W.cam.updateProjectionMatrix(); drawGrid(); rebuild(); walk.last = performance.now();
   }
   function stopWalk() {
@@ -529,9 +530,9 @@ export function start(opts = {}) {
   stick.addEventListener('pointermove', e => { if (e.pointerId === walk.stick) moveStick(e); });
   const endStick = e => { if (e.pointerId !== walk.stick) return; walk.stick = null; walk.v.set(0, 0); knob.style.transform = ''; };
   stick.addEventListener('pointerup', endStick); stick.addEventListener('pointercancel', endStick);
-  function moveStick(e) { const r = stick.getBoundingClientRect(), dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2, m = Math.min(1, Math.hypot(dx, dy) / 50), a = Math.atan2(dy, dx); walk.v.set(Math.cos(a) * m, Math.sin(a) * m); knob.style.transform = `translate(${Math.cos(a) * m * 34}px,${Math.sin(a) * m * 34}px)`; }
+  function moveStick(e) { const r = stick.getBoundingClientRect(), dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2, m0 = Math.min(1, Math.hypot(dx, dy) / 50), m = m0 < 0.12 ? 0 : (m0 - 0.12) / 0.88, a = Math.atan2(dy, dx); walk.v.set(Math.cos(a) * m, Math.sin(a) * m); knob.style.transform = `translate(${Math.cos(a) * m * 34}px,${Math.sin(a) * m * 34}px)`; }
   W.canvas.addEventListener('pointerdown', e => { if (ui.walking && e.pointerId !== walk.stick) walk.look = { id: e.pointerId, x: e.clientX, y: e.clientY }; });
-  W.canvas.addEventListener('pointermove', e => { if (!ui.walking || !walk.look || e.pointerId !== walk.look.id) return; walk.yaw -= (e.clientX - walk.look.x) * 0.005; walk.pitch = S.clamp(walk.pitch - (e.clientY - walk.look.y) * 0.004, -1.2, 1.0); walk.look.x = e.clientX; walk.look.y = e.clientY; W.busy(200); });
+  W.canvas.addEventListener('pointermove', e => { if (!ui.walking || !walk.look || e.pointerId !== walk.look.id) return; walk.tyaw = (walk.tyaw ?? walk.yaw) - (e.clientX - walk.look.x) * 0.0045; walk.tpitch = S.clamp((walk.tpitch ?? walk.pitch) - (e.clientY - walk.look.y) * 0.0035, -1.1, 0.9); walk.look.x = e.clientX; walk.look.y = e.clientY; W.busy(200); });
   const endLook = e => { if (walk.look && e.pointerId === walk.look.id) walk.look = null; };
   W.canvas.addEventListener('pointerup', endLook); W.canvas.addEventListener('pointercancel', endLook);
   const keys = new Set();
@@ -548,15 +549,23 @@ export function start(opts = {}) {
     const dt = Math.min(0.05, (now - walk.last) / 1000); walk.last = now;
     let fx = walk.v.x, fz = walk.v.y;
     if (keys.has('w') || keys.has('arrowup')) fz -= 1; if (keys.has('s') || keys.has('arrowdown')) fz += 1; if (keys.has('a') || keys.has('arrowleft')) fx -= 1; if (keys.has('d') || keys.has('arrowright')) fx += 1;
-    const sp = 2.4 * dt, c = Math.cos(walk.yaw), s = Math.sin(walk.yaw);
+    // smooth: the view turns toward where you dragged, and steps speed up and slow down gently
+    const lk = Math.min(1, dt * 14); walk.yaw += ((walk.tyaw ?? walk.yaw) - walk.yaw) * lk; walk.pitch += ((walk.tpitch ?? walk.pitch) - walk.pitch) * lk;
+    const fm = Math.hypot(fx, fz), run = fm > 0.95 && walk.stick != null ? 1.5 : 1; if (fm > 1) { fx /= fm; fz /= fm; }
+    walk.vel = walk.vel || new T.Vector2(); const vk = Math.min(1, dt * 7); walk.vel.x += (fx * 2.2 * run - walk.vel.x) * vk; walk.vel.y += (fz * 2.2 * run - walk.vel.y) * vk;
+    if (Math.abs(walk.vel.x) < 0.01 && Math.abs(walk.vel.y) < 0.01 && !fm) walk.vel.set(0, 0);
+    fx = walk.vel.x; fz = walk.vel.y;
+    const sp = dt, c = Math.cos(walk.yaw), s = Math.sin(walk.yaw);
     const mx = (fx * c + fz * s) * sp, mz = (-fx * s + fz * c) * sp, p = walk.pos;
     if (mx && !blocked(p.x + mx + Math.sign(mx) * 0.1, p.z, walk.y)) p.x += mx;
     if (mz && !blocked(p.x, p.z + mz + Math.sign(mz) * 0.1, walk.y)) p.z += mz;
     const R = Math.max(store.h.w, store.h.d) / 2 + 20; p.x = S.clamp(p.x, -R, R); p.z = S.clamp(p.z, -R, R);
     const gyv = groundAt(p.x, p.z, walk.y); walk.y += (gyv - walk.y) * Math.min(1, dt * 12);
-    W.cam.position.set(p.x, walk.y + 1.6, p.z);
-    W.cam.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ');
-    if (fx || fz) W.busy(150);
+    const speed = Math.hypot(fx, fz); walk.phase = (walk.phase || 0) + speed * dt * 4.2;
+    const bob = Math.sin(walk.phase * 2) * 0.03 * Math.min(1, speed / 2), sway = Math.sin(walk.phase) * 0.006 * Math.min(1, speed / 2);
+    W.cam.position.set(p.x, walk.y + 1.6 + bob, p.z);
+    W.cam.rotation.set(walk.pitch, walk.yaw, sway, 'YXZ');
+    if (fx || fz || Math.abs((walk.tyaw ?? walk.yaw) - walk.yaw) > 0.001 || Math.abs((walk.tpitch ?? walk.pitch) - walk.pitch) > 0.001) W.busy(150);
   };
 
   // ---------- weather and the whole day as a time-lapse
@@ -667,9 +676,13 @@ export function start(opts = {}) {
     const box = el('<div></div>');
     const draw = () => {
       box.innerHTML = '';
+      if (!changeOnly) {
+        const ways = el('<div class="ways"><button aria-pressed="true"><strong>Build it myself</strong><span>Start with empty land and place every wall and chair</span></button><button aria-pressed="false"><strong>Describe it</strong><span>Type the home you want and it gets built for you</span></button></div>');
+        ways.lastChild.onclick = () => describeSheet(); box.append(ways);
+      }
       box.append(el('<h3>Where do you want to build?</h3>'));
       const pick = el('<div class="pick"></div>');
-      for (const [k, v] of Object.entries(SITES)) { const b = el(`<button aria-pressed="${k === site}"><b style="background:linear-gradient(160deg,${v.g},${k === 'beach' ? '#4aa3cf' : k === 'river' || k === 'lake' ? '#3f8fbf' : k === 'estate' ? '#2f5a22' : k === 'city' ? '#c9c4b8' : k === 'hill' ? '#3d6b2f' : '#a7c46a'})"></b><strong>${esc(v.n)}</strong><span>${esc(v.d)}</span></button>`); b.onclick = () => { site = k; draw(); }; pick.append(b); }
+      for (const [k, v] of Object.entries(SITES)) { const b = el(`<button aria-pressed="${k === site}"><b style="background:linear-gradient(160deg,${v.g},${k === 'beach' ? '#4aa3cf' : k === 'river' || k === 'lake' ? '#3f8fbf' : k === 'estate' ? '#2f5a22' : k === 'city' ? '#c9c4b8' : k === 'hill' ? '#3d6b2f' : k === 'himalaya' ? '#4b6a4a' : '#a7c46a'})"></b><strong>${esc(v.n)}</strong><span>${esc(v.d)}</span></button>`); b.onclick = () => { site = k; draw(); }; pick.append(b); }
       box.append(pick);
       if (!changeOnly) {
         box.append(el('<h3>Plot size</h3>'));
@@ -688,6 +701,27 @@ export function start(opts = {}) {
       }
     };
     draw(); openSheet(changeOnly ? 'Change the land' : 'A new house', box);
+  }
+  // type the home you want; describe.js reads the words and builds it, then everything stays editable
+  function describeSheet(text = '') {
+    const box = el('<div></div>');
+    box.append(el('<p class="note" style="margin-top:0">Say what kind of home, how many bedrooms and bathrooms, which rooms, the style, colours, furniture, the place (beach, hills, Himalayas, village, city) and any festival.</p>'));
+    const ta = el('<textarea class="field" maxlength="600" aria-label="Describe your home" placeholder="A 3BHK Kerala style house with a pooja room, a verandah and a car, near the beach"></textarea>'); ta.value = text; box.append(ta);
+    box.append(el('<h3>Or try one of these</h3>'));
+    const ex = el('<div class="list"></div>'); EXAMPLES.forEach(t => { const b = el(`<div><span>${esc(t)}</span><button>Use</button></div>`); b.querySelector('button').onclick = () => { ta.value = t; ta.focus(); }; ex.append(b); }); box.append(ex);
+    const go = el('<button class="big" style="width:100%;margin-top:14px">Build my home</button>');
+    go.onclick = () => {
+      const t = ta.value.trim(); if (!t) { toast('Type a few words about your home first.'); ta.focus(); return; }
+      let r; try { r = describeBuild(t); } catch (err) { console.error(err); toast('Something went wrong building that. Try saying it another way.'); return; }
+      store.load(r.h); begin(); setTab('view'); sfx.chime();
+      const done = el('<div></div>'); done.append(el('<p style="margin:0 0 6px">Here is what I built. Everything is yours to change: move, recolour or delete any piece.</p>'));
+      const ul = el('<ul class="said"></ul>'); r.said.forEach(s => ul.append(el(`<li>${esc(s)}</li>`))); done.append(ul);
+      const row2 = el('<div style="display:flex;gap:8px;flex-wrap:wrap"></div>'), ok = el('<button class="big">Show me</button>'), again = el('<button class="sec">Change the words</button>'), walkIn = el('<button class="sec">Walk inside</button>');
+      ok.onclick = () => sheet.close(); again.onclick = () => describeSheet(t); walkIn.onclick = () => { sheet.close(); startWalk(); };
+      row2.append(ok, walkIn, again); done.append(row2); openSheet('Your home is ready', done);
+    };
+    box.append(go);
+    openSheet('Describe your dream home', box); setTimeout(() => ta.focus && ta.focus(), 50);
   }
   function homesSheet() {
     const box = el('<div></div>'), list = S.slots();
@@ -746,7 +780,7 @@ export function start(opts = {}) {
   function menuSheet() {
     const box = el('<div class="menu"></div>');
     const items = [
-      ['New house', () => newHouseSheet(false)], ['My houses and saving', homesSheet], ['Rename this house', renameSheet], ['Change the land around it', () => newHouseSheet(true)],
+      ['New house', () => newHouseSheet(false)], ['Describe a new home', () => describeSheet()], ['My houses and saving', homesSheet], ['Rename this house', renameSheet], ['Change the land around it', () => newHouseSheet(true)],
       ['Photo mode', () => { sheet.close(); shotMode(true); }], ['Celebrate tonight', () => { sheet.close(); celebrate(true); }],
       [`Goals (${Goals.done().size} of ${Goals.GOALS.length})`, goalsSheet], ['Picture quality', qualitySheet], [`Sound: ${soundOn() ? 'on' : 'off'}`, () => { setSound(!soundOn()); S.put('fb2.snd', soundOn() ? '1' : '0'); menuSheet(); }],
       ['How to build', helpSheet], ['Credits', credits],
@@ -770,9 +804,10 @@ export function start(opts = {}) {
     ui.level = 0; select(null); levels(); setTab(h.walls.length ? 'furn' : 'room'); aim();
     if (!h.walls.length) toast('Your plot is ready. Drag across it to draw your first room.');
   }
-  app.walk = walk; app.blocked = blocked; app.begin = begin; app.setTab = setTab; app.tap = tap; app.select = select; app.startWalk = startWalk; app.stopWalk = stopWalk; app.newHouseSheet = newHouseSheet; app.homesSheet = homesSheet; app.menuSheet = menuSheet;
+  app.walk = walk; app.blocked = blocked; app.begin = begin; app.setTab = setTab; app.tap = tap; app.select = select; app.startWalk = startWalk; app.stopWalk = stopWalk; app.newHouseSheet = newHouseSheet; app.describeSheet = describeSheet; app.homesSheet = homesSheet; app.menuSheet = menuSheet;
 
   $('newb').onclick = () => newHouseSheet(false);
+  $('descb').onclick = () => describeSheet();
   $('homesb').onclick = homesSheet;
   const saved = S.autosaved();
   if (saved) { $('cont').hidden = false; $('cont').onclick = () => { store.load(saved); begin(); }; }

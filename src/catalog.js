@@ -157,6 +157,7 @@ export const SITES = {
   city: { n: 'City street', d: 'Neighbours on both sides', g: '#8c8f86' },
   estate: { n: 'Coffee estate', d: 'Rolling hills, coffee bushes and tall shade trees', g: '#4f7d36' },
   lake: { n: 'Lakeside', d: 'A calm lake behind, hills beyond', g: '#6d9c4a' },
+  himalaya: { n: 'Himalayas', d: 'A mountain meadow with pines, rocks and snowy peaks', g: '#e9eef4' },
 };
 export const SIZES = [
   { n: '30 × 40 ft', w: 9, d: 12 },

@@ -51,7 +51,9 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}.pick button{display:grid;gap:2px;align-content:start;text-align:left;background:var(--fill);border-radius:10px;padding:0 0 10px;overflow:hidden}.pick button[aria-pressed=true]{outline:3px solid var(--brick);outline-offset:-3px}.pick b{height:54px;display:block}.pick strong{padding:6px 12px 0;font-size:15px}.pick span{color:var(--soft);font-size:13px;padding:0 12px;line-height:1.3}
 .list{display:grid;gap:8px}.list>div{display:flex;align-items:center;gap:8px;background:var(--fill);border-radius:10px;padding:8px 8px 8px 14px}.list>div span{flex:1;font-weight:600}.list button{min-height:40px;padding:0 12px;border-radius:8px;background:var(--bg);font-weight:600}
 .field{width:100%;min-height:46px;border-radius:8px;border:1px solid var(--line);background:var(--bg);padding:0 12px;font-size:16px}.menu{display:grid;gap:6px}.menu button{text-align:left;min-height:50px;padding:0 14px;border-radius:10px;background:var(--fill);font-weight:600;display:flex;align-items:center;gap:12px}
-.note{font-size:14px;color:var(--soft);margin:6px 0}.help li{margin:0 0 8px}
+.note{font-size:14px;color:var(--soft);margin:6px 0}
+.ways{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 6px}.ways button{text-align:left;padding:12px 14px;border-radius:12px;background:var(--fill);display:grid;gap:3px}.ways button[aria-pressed=true]{outline:3px solid var(--brick);outline-offset:-3px}.ways strong{font-size:16px}.ways span{font-size:13px;color:var(--soft);line-height:1.3}
+textarea.field{min-height:120px;padding:10px 12px;resize:vertical;font:inherit;line-height:1.4}.said{margin:6px 0 10px;padding-left:20px}.said li{margin:0 0 4px}.help li{margin:0 0 8px}
 /* the small knob in the rail: drag to turn and tilt gently */
 #orbit{position:relative;width:40px;height:40px;margin:2px 0;border-radius:50%;background:var(--fill);box-shadow:inset 0 0 0 1.5px var(--line);touch-action:none;display:grid;place-items:center}
 #orbit i{width:18px;height:18px;border-radius:50%;background:var(--brick);box-shadow:0 1px 4px rgba(0,0,0,.3);transition:transform .15s}#orbit.on i{transition:none}
@@ -91,7 +93,7 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 <body>
 <canvas id="c" aria-label="Your plot and house in 3D"></canvas>
 <section id="load"><h1>First Brick</h1><p id="lmsg">Getting the site ready.</p><div><span id="bar"></span></div></section>
-<section id="title" hidden><div class="diyas" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h1>First Brick</h1><p>Pick your land, then build your own house: every wall, door, window, roof and chair is yours to place. Light it up for Diwali, Christmas, Onam, Sankranti or Eid.</p><div class="row"><button class="big" id="cont" hidden>Continue building</button><button class="big" id="newb">Start a new house</button><button class="sec" id="homesb">My houses</button></div></section>
+<section id="title" hidden><div class="diyas" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h1>First Brick</h1><p>Pick your land, then build your own house: every wall, door, window, roof and chair is yours to place. Light it up for Diwali, Christmas, Onam, Sankranti or Eid.</p><div class="row"><button class="big" id="cont" hidden>Continue building</button><button class="big" id="newb">Start a new house</button><button class="sec" id="descb">Describe your dream home</button><button class="sec" id="homesb">My houses</button></div></section>
 
 <header id="top" hidden>
 <button class="pill ic" id="menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>

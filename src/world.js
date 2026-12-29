@@ -7,14 +7,16 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { makeTree, windy } from './nature.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
+import { makeTree, makeRock, windy } from './nature.js';
 
 export const TIERS = [
   { n: 'Lightest', pr: 0.75, tex: false, shadow: 0, std: false, grass: 1500 },
   { n: 'Light', pr: 1.25, tex: true, shadow: 1024, std: false, grass: 4000 },
   { n: 'Balanced', pr: 1.5, tex: true, shadow: 2048, std: true, normal: true, grass: 7000 },
   { n: 'High', pr: 2, tex: true, shadow: 2048, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 9000 },
-  { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 14000 },
+  { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 14000, ao: true },
 ];
 
 export class World {
@@ -64,11 +66,16 @@ export class World {
   // draws one frame: with a soft glow (bloom) on High and Ultra
   draw() {
     const q = TIERS[this.tier];
-    if (q.bloom && this.r.isWebGLRenderer && !this.composer) {
+    // soft shadows in corners and under furniture (ambient occlusion) on Ultra, and on High with a computer
+    const ao = !!(q.ao || (q.bloom && !this.mobile)), want = q.bloom ? (ao ? 'ao' : 'bloom') : '';
+    if (want && this.r.isWebGLRenderer && this.composerKey !== want && !this.noBloom) {
       try {
+        if (this.composer) this.composer.dispose();
+        const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
         this.composer = new EffectComposer(this.r); this.composer.addPass(new RenderPass(this.scene, this.cam));
+        if (ao) { const g = new GTAOPass(this.scene, this.cam, w, h); g.blendIntensity = 0.85; g.updateGtaoMaterial({ radius: 0.6, distanceExponent: 2, thickness: 1.2, scale: 1 }); g.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 }); this.composer.addPass(g); }
         this.bloom = new UnrealBloomPass(new T.Vector2(256, 256), 0.3, 0.45, 0.95); this.composer.addPass(this.bloom); this.composer.addPass(new OutputPass());
-        this.resize(); this.setTime(this.time);
+        this.composerKey = want; this.resize(); this.setTime(this.time);
       } catch { this.composer = null; this.noBloom = true; }
     }
     if (q.bloom && this.composer && !this.noBloom) this.composer.render(); else this.r.render(this.scene, this.cam);
@@ -232,13 +239,15 @@ export class World {
     const warm = new T.Color('#ffb070'), noon = new T.Color('#fff4e2'), moon = new T.Color('#9fb6ff');
     this.sun.color.copy(warm).lerp(noon, cl(el * 1.6)).lerp(moon, cl((this.night - 0.5) * 2));
     this.sun.intensity = el > -0.06 ? 0.25 + day * 2.7 : 0.5;
-    this.hemi.intensity = (0.3 + day * 0.85) * (TIERS[this.tier].std ? 0.65 : 1);
+    this.hemi.intensity = (0.3 + day * 0.85) * (TIERS[this.tier].std ? 0.45 : 1);
     this.hemi.color.set('#6c80c0').lerp(new T.Color('#cfe3ff'), day); this.hemi.groundColor.set('#2b2721').lerp(new T.Color('#6b5a43'), day);
     const zen = new T.Color('#050b1f').lerp(new T.Color('#3f7fcb'), day), hor = new T.Color('#1a2850').lerp(new T.Color('#c6dff0'), day);
     const glow = new T.Color('#ff9257'); hor.lerp(new T.Color('#f3a77c'), dusk * 0.75); zen.lerp(new T.Color('#5a5f9e'), dusk * 0.35);
     const wet = this.weather === 'rain' ? 1 : this.weather === 'cloudy' ? 0.55 : 0, grey = new T.Color('#8b939c').multiplyScalar(0.25 + day * 0.75);
     if (wet) { zen.lerp(grey.clone().multiplyScalar(0.85), wet); hor.lerp(grey, wet * 0.9); glow.lerp(grey, wet); this.sun.intensity *= 1 - wet * 0.6; this.hemi.intensity *= 1 + wet * 0.15; }
-    this.scene.fog.near = 75 - wet * 40; this.scene.fog.far = 260 - wet * 120;
+    const hima = this.site === 'himalaya';
+    this.scene.fog.near = (hima ? 50 : 75) - wet * 40; this.scene.fog.far = (hima ? 560 : 260) - wet * 120;
+    if (hima) { zen.lerp(new T.Color('#2f6fc4'), day * 0.5); hor.lerp(new T.Color('#dfe8f2'), day * 0.6); }
     this.paintSky(zen, hor, glow, sunDir, dusk);
     this.scene.background = hor; this.scene.fog.color.copy(hor);
     if (this.sunS.userData.ok) { this.sunS.position.copy(sunDir).multiplyScalar(400); this.sunS.visible = el > -0.1 && wet < 0.5; this.sunS.material.color.set('#ffb070').lerp(new T.Color('#ffffff'), cl(el * 2.5)); }
@@ -253,9 +262,30 @@ export class World {
     this.skyEnv(); this.dirty();
   }
   // on High and Ultra, the sky lights and reflects off shiny things (marble, brass, glass, water)
+  // Balanced and up: light and reflections come from a real photographed sky (CC0 HDRIs from Poly Haven), chosen by time of day
+  hdriFor() { const t = this.time; return this.night > 0.75 ? 'night' : (t < 8 || t > 17) ? 'dawn' : this.site === 'himalaya' ? 'sky' : this.site === 'estate' ? 'forest' : 'park'; }
+  hdri(name) {
+    this.hdris = this.hdris || new Map();
+    if (this.hdris.has(name)) return this.hdris.get(name);
+    const p = new EXRLoader().loadAsync('hdri/' + name + '.exr').then(tex => {
+      if (!this.pmrem) this.pmrem = new T.PMREMGenerator(this.r);
+      tex.mapping = T.EquirectangularReflectionMapping; const rt = this.pmrem.fromEquirectangular(tex); tex.dispose(); return rt;
+    }).catch(() => null);
+    this.hdris.set(name, p); return p;
+  }
   skyEnv(now) {
     const q = TIERS[this.tier];
     if (!q.std || !this.r.isWebGLRenderer) { if (this.scene.environment) { this.scene.environment = null; this.hemiK = 1; } return; }
+    if (!this.noHdri) {
+      const name = this.hdriFor();
+      this.hdri(name).then(rt => {
+        if (!rt) { this.noHdri = true; this.skyEnv(); return; }
+        if (!TIERS[this.tier].std || this.hdriFor() !== name) return;
+        this.scene.environment = rt.texture; this.scene.environmentIntensity = name === 'night' ? 0.25 : name === 'dawn' ? 0.6 : 0.75;
+        this.scene.environmentRotation.y = 1.2; this.dirty();
+      });
+      return;
+    }
     clearTimeout(this.envT);
     this.envT = setTimeout(() => {
       try {
@@ -285,7 +315,7 @@ export class World {
     if (this.scatterG) { this.scatterG.userData.mat.dispose(); this.scatterG = null; }
     this.landMats.forEach(m => m.dispose()); this.landMats = [];
     this.land.clear(); this.size = Math.max(w, d); this.site = site;
-    const S = SITES[site] || SITES.flat, R = 90, seg = ['hill', 'river', 'beach', 'estate', 'lake'].includes(site) ? 80 : 48;
+    const S = SITES[site] || SITES.flat, R = 90, seg = ['hill', 'river', 'beach', 'estate', 'lake'].includes(site) ? 80 : site === 'himalaya' ? 110 : 48;
     const hx = w / 2 + 2, hz = d / 2 + 2;
     const height = (x, z) => {
       const dx = Math.max(0, Math.abs(x) - hx), dz = Math.max(0, Math.abs(z) - hz), out = Math.hypot(dx, dz), n = Math.sin(x * 0.11) * Math.cos(z * 0.13) + Math.sin(x * 0.05 + z * 0.07);
@@ -293,6 +323,7 @@ export class World {
       if (site === 'river') { const rx = x - (w / 2 + 9); return Math.abs(rx) < 5 ? -1.6 + Math.abs(rx) * 0.08 : Math.abs(rx) < 8 ? -1.2 * (8 - Math.abs(rx)) / 3 : n * 0.3 * Math.min(1, out / 8); }
       if (site === 'beach') { const sz = z - (d / 2 + 10); return sz > 0 ? -sz * 0.12 : n * 0.15 * Math.min(1, out / 8); }
       if (site === 'estate') return (n * 2.2 + Math.sin(x * 0.03) * 3) * Math.min(1, out / 12) + out * 0.06;
+      if (site === 'himalaya') { const rid = 1 - Math.abs(Math.sin(x * 0.045 + Math.cos(z * 0.03) * 1.7) * Math.cos(z * 0.052 - x * 0.02)), k = Math.max(0, out - 6); return n * 0.5 * Math.min(1, out / 8) + Math.pow(k / 84, 1.6) * (38 + rid * 30) + rid * Math.min(1, k / 30) * 6; }
       if (site === 'lake') { const lz = -(z + d / 2 + 6); if (lz > 0 && lz < 45) return -1.4 * Math.min(1, lz / 4); if (lz >= 45) return Math.min(18, (lz - 45) * 0.7) + n * 2; return n * 0.25 * Math.min(1, out / 8); }
       return 0;
     };
@@ -300,7 +331,7 @@ export class World {
     const p = g.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, height(p.getX(i), p.getZ(i)));
     g.computeVertexNormals();
     const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, p.getX(i) / 4, p.getZ(i) / 4);
-    const groundKey = site === 'beach' ? '#d8c08c' : site === 'city' ? '#7b8f5e' : 'lawn';
+    const groundKey = site === 'beach' ? '#d8c08c' : site === 'city' ? '#7b8f5e' : site === 'himalaya' ? '#ffffff' : 'lawn';
     // the ground is not one flat colour: greener and drier patches, worn earth near the plot, wet sand by the water
     const col = new Float32Array(p.count * 3), cc = new T.Color();
     for (let i = 0; i < p.count; i++) {
@@ -312,12 +343,21 @@ export class World {
       if (site !== 'beach' && site !== 'city') { r = r * (1 - worn * 0.25) + worn * 0.42; gg = gg * (1 - worn * 0.25) + worn * 0.3; b = b * (1 - worn * 0.25) + worn * 0.2; }
       if (y < -0.3) { const wet = Math.min(1, (-0.3 - y) * 1.5); r *= 1 - wet * 0.35; gg *= 1 - wet * 0.3; b *= 1 - wet * 0.25; }
       if (site === 'hill' || site === 'lake') { const hi = Math.min(1, Math.max(0, y - 6) / 10); r += hi * 0.12; gg -= hi * 0.06; b += hi * 0.05; }
+      if (site === 'himalaya') { // meadow, then bare rock on steep ground, and snow up high
+        const ny = g.attributes.normal.getY(i), steep = 1 - ny, line = 13 + n2 * 3 + n1 * 2;
+        const grass = [0.15 + n2 * 0.03, 0.22 + n1 * 0.04, 0.08], rock = [0.2 + n2 * 0.03, 0.19 + n2 * 0.03, 0.18], snow = [0.86, 0.89, 0.93];
+        const kr = Math.min(1, Math.max(0, (steep - 0.25) * 3, (y - 6) / 6)), ks = Math.min(1, Math.max(0, (y - line) / 3)) * (steep > 0.55 ? 0.45 : 1);
+        const c3 = [0, 1, 2].map(j => (grass[j] * (1 - kr) + rock[j] * kr) * (1 - ks) + snow[j] * ks);
+        if (worn) { c3[0] = c3[0] * (1 - worn * 0.5) + worn * 0.16; c3[1] = c3[1] * (1 - worn * 0.5) + worn * 0.12; c3[2] = c3[2] * (1 - worn * 0.5) + worn * 0.07; }
+        r = c3[0]; gg = c3[1]; b = c3[2];
+      }
       cc.setRGB(r, gg, b); col[i * 3] = cc.r; col[i * 3 + 1] = cc.g; col[i * 3 + 2] = cc.b;
     }
     g.setAttribute('color', new T.BufferAttribute(col, 3));
     const ground = new T.Mesh(g, seg > 1 || site !== 'city' ? this.mat(groundKey, true) : this.mat(groundKey)); ground.name = 'ground'; this.land.add(ground);
     // a wide plain beyond the land, so the edge of the world melts into the haze
-    const skirt = new T.Mesh(new T.PlaneGeometry(900, 900).rotateX(-Math.PI / 2), this.mat(site === 'beach' ? 'water' : groundKey)); skirt.position.y = site === 'beach' ? -0.75 : -0.4; this.land.add(skirt);
+    const skirt = new T.Mesh(new T.PlaneGeometry(900, 900).rotateX(-Math.PI / 2), this.mat(site === 'beach' ? 'water' : site === 'himalaya' ? '#7d8a86' : groundKey)); skirt.position.y = site === 'beach' ? -0.75 : -0.4; this.land.add(skirt);
+    if (site === 'himalaya') this.peaks(); if (site === 'himalaya' || site === 'hill') this.rocks(site, w, d, height);
     const flat = (mat, x, z, sx, sz, y = 0.01) => { const m = new T.Mesh(new T.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2), this.mat(mat)); m.position.set(x, y, z); this.land.add(m); return m; };
     // the plot boundary
     const pts = [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2], [-w / 2, -d / 2]].map(([x, z]) => new T.Vector3(x, 0.04, z));
@@ -330,6 +370,7 @@ export class World {
     if (site === 'beach') water(0, d / 2 + 10 + 45, R * 2, 90, -0.6);
     if (site === 'lake') water(0, -(d / 2 + 6) - 24, R * 2, 46, -0.6);
     if (site === 'estate') this.coffee(w, d, height);
+    if (site === 'himalaya') { const m = water(-(w / 2 + 16), d / 2 + 14, 9, 7, 0.02); m.scale.set(1, 1, 1); }
     if (site === 'village') { let s = 3; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280; for (let i = 0; i < 26; i++) { const x = (rnd() - 0.5) * 120, z = (rnd() - 0.5) * 120; if (Math.abs(x) < w / 2 + 6 && Math.abs(z) < d / 2 + 9) continue; flat(['#7fb446', '#9fc44f', '#6a9a3a', '#b7b25a'][i % 4], x, z, 10 + rnd() * 10, 8 + rnd() * 8, 0.015); } }
     if (site === 'city') this.neighbours(w, d);
     this.trees(site, w, d, height);
@@ -344,7 +385,7 @@ export class World {
       if (Math.abs(x) < w / 2 + 1.2 && Math.abs(z) < d / 2 + 1.2) return false;
       if ((site === 'flat' || site === 'village') && Math.abs(z - (d / 2 + 5)) < (site === 'village' ? 2.5 : 4.5)) return false;
       if (site === 'flat' && Math.abs(z - (d / 2 + 1)) < 1.2) return false;
-      return height(x, z) > -0.25;
+      const y = height(x, z); return y > -0.25 && (site !== 'himalaya' || y < 7);
     };
     const blade = [], b = 0.06, hh = 0.36;
     for (let i = 0; i < 3; i++) { const a = i * Math.PI / 3, c = Math.cos(a) * b, s2 = Math.sin(a) * b, lean = 0.05; blade.push(-c, 0, -s2, c, 0, s2, lean * Math.cos(a + 1), hh, lean * Math.sin(a + 1)); }
@@ -373,6 +414,31 @@ export class World {
     place(flowers, nF, c2 => c2.set(fc[Math.floor(rnd() * fc.length)]));
     this.scatterG = new T.Group(); this.scatterG.add(tufts, flowers); this.scatterG.visible = this.tier >= 1; this.scatterG.userData.mat = mat; this.land.add(this.scatterG);
   }
+  // a ring of snowy peaks far away, softened by the haze
+  peaks() {
+    const seg = 160, rows = 9, pos = [], col = [], idx = [];
+    for (let j = 0; j <= rows; j++) for (let i = 0; i <= seg; i++) {
+      const a = i / seg * Math.PI * 2, t = j / rows, r = 150 + t * 270;
+      const ridge = Math.pow(Math.abs(Math.sin(a * 3.1 + 0.7) * 0.6 + Math.sin(a * 7.3 + 2.1) * 0.3 + Math.sin(a * 17.9) * 0.1), 0.8);
+      const hgt = Math.sin(t * Math.PI * 0.92) * (32 + ridge * 85) * (0.75 + 0.25 * Math.sin(a * 2 + 1)) - 4;
+      pos.push(Math.cos(a) * r, hgt, Math.sin(a) * r);
+      const sn = Math.min(1, Math.max(0, (hgt - 38 - Math.sin(a * 11) * 8) / 18)), rk = 0.17 + Math.sin(a * 31 + t * 5) * 0.03;
+      col.push(rk * (1 - sn) + 0.9 * sn, rk * (1 - sn) + 0.92 * sn, (rk + 0.02) * (1 - sn) + 0.96 * sn);
+    }
+    for (let j = 0; j < rows; j++) for (let i = 0; i < seg; i++) { const a = j * (seg + 1) + i, b = a + seg + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new T.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+    const m = new T.MeshLambertMaterial({ color: '#ffffff', vertexColors: true }); this.landMats.push(m);
+    const mesh = new T.Mesh(g, m); mesh.frustumCulled = false; this.land.add(mesh);
+  }
+  // boulders on the slopes
+  rocks(site, w, d, height) {
+    let s = 21; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+    const spots = []; for (let i = 0; i < 260 && spots.length < (site === 'himalaya' ? 70 : 30); i++) { const x = (rnd() - 0.5) * 150, z = (rnd() - 0.5) * 150; if (Math.abs(x) < w / 2 + 5 && Math.abs(z) < d / 2 + 9) continue; spots.push([x, height(x, z), z, 0.4 + Math.pow(rnd(), 2) * 2.2, rnd()]); }
+    const m = new T.MeshLambertMaterial({ color: '#ffffff', vertexColors: true }); this.landMats.push(m);
+    const im = new T.InstancedMesh(makeRock(3), m, spots.length), M = new T.Matrix4(), q = new T.Quaternion(), v = new T.Vector3(), sc = new T.Vector3(), e = new T.Euler();
+    spots.forEach(([x, y, z, k, r], i) => im.setMatrixAt(i, M.compose(v.set(x, y - k * 0.25, z), q.setFromEuler(e.set(r * 0.4, r * 6.28, 0)), sc.set(k, k * (0.6 + r * 0.3), k * (0.8 + r * 0.4)))));
+    im.userData.cast = 1; this.land.add(im);
+  }
   // rows of coffee bushes on the estate
   coffee(w, d, height) {
     const spots = [];
@@ -395,7 +461,7 @@ export class World {
   }
   trees(site, w, d, height) {
     let s = 7; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
-    const spots = [], n = site === 'city' ? 8 : site === 'flat' ? 30 : 52;
+    const spots = [], n = site === 'city' ? 8 : site === 'flat' ? 30 : site === 'himalaya' ? 90 : 52;
     for (let i = 0; i < n * 3 && spots.length < n; i++) {
       const x = (rnd() - 0.5) * 130, z = (rnd() - 0.5) * 130;
       if (Math.abs(x) < w / 2 + 4 && Math.abs(z) < d / 2 + 8) continue;
@@ -404,10 +470,11 @@ export class World {
       if (site === 'beach' && z > d / 2 + 9) continue;
       if (site === 'city' && Math.abs(z) < d / 2 + 26) continue;
       if (site === 'lake' && z < -(d / 2 + 5) && z > -(d / 2 + 52)) continue;
+      if (site === 'himalaya' && height(x, z) > 11) continue;
       spots.push([x, height(x, z), z, 0.75 + rnd() * 0.55, rnd()]);
     }
     const palmy = site === 'beach' || site === 'village' || site === 'river';
-    const kinds = site === 'estate' ? ['oak', 'oak', 'broad'] : palmy ? ['palm', 'palm', 'broad'] : ['broad', 'broad', 'broad'];
+    const kinds = site === 'himalaya' ? ['pine', 'pine', 'pine2'] : site === 'estate' ? ['oak', 'oak', 'broad'] : palmy ? ['palm', 'palm', 'broad'] : ['broad', 'broad', 'broad'];
     // three shapes of tree, each drawn as one batch of copies
     const q = TIERS[this.tier], leafMat = this.mat('leaf', true).clone(); leafMat.color.set('#ffffff');
     if (q.wind) windy(leafMat, this.wind);

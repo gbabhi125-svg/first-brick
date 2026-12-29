@@ -63,6 +63,17 @@ export function makeTree(kind, s) {
       }
     }
     leaves.push(tint(lump(0.35, 0), c => c.set('#6b4e2a')).translate(top.x, top.y - 0.1, top.z));
+  } else if (kind === 'pine' || kind === 'pine2') {
+    // a Himalayan pine or deodar: a straight trunk and layers of drooping branches, darker inside, frosted at the tips
+    const h = (kind === 'pine' ? 9 : 6.5) + rnd() * 2.5, tiers = kind === 'pine' ? 7 : 5;
+    wood.push(tint(limb(new T.Vector3(0, 0, 0), new T.Vector3(0, h, 0), 0.24, 0.05, 0.03, 7), barkShade));
+    for (let i = 0; i < tiers; i++) {
+      const t = i / tiers, y = h * (0.22 + t * 0.72), r = (kind === 'pine' ? 2.1 : 2.5) * (1 - t * 0.82) + 0.25, hh = h * 0.24 * (1 - t * 0.3);
+      const g = new T.ConeGeometry(r, hh, 11, 2, false).translate(0, y, 0), p = g.attributes.position, v = new T.Vector3();
+      for (let k = 0; k < p.count; k++) { v.fromBufferAttribute(p, k); const ang = Math.atan2(v.z, v.x), rr = Math.hypot(v.x, v.z); const j = 1 + 0.16 * Math.sin(ang * 5 + i * 1.7) + (rnd() - 0.5) * 0.12; p.setXYZ(k, v.x * j, v.y - (rr / r) * hh * 0.18, v.z * j); }
+      g.computeVertexNormals();
+      leaves.push(tint(g, (c, x, yy, z) => { const out = Math.min(1, Math.hypot(x, z) / r), top = Math.max(0, (yy - y) / hh + 0.5); c.set(kind === 'pine' ? '#27452a' : '#2f4d30').multiplyScalar(0.55 + out * 0.45 + top * 0.25); }));
+    }
   } else if (kind === 'oak') {
     const h = 8 + rnd() * 2;
     wood.push(tint(limb(new T.Vector3(0, 0, 0), new T.Vector3(0.2, h, 0), 0.22, 0.08, 0.25, 6), barkShade));
@@ -101,4 +112,13 @@ export function windy(mat, clock) {
   };
   mat.customProgramCacheKey = () => 'first-brick-wind';
   return mat;
+}
+
+// a lumpy boulder, lighter on top
+export function makeRock(s) {
+  seed = s * 104729 + 3;
+  const g = lump(1, 1); g.computeVertexNormals();
+  const p = g.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) * 0.75);
+  g.computeVertexNormals();
+  return tint(g, (c, x, y) => { const k = 0.22 + rnd() * 0.05 + Math.max(0, y) * 0.06; c.setRGB(k, k * 0.97, k * 0.93); });
 }

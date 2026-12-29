@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | three.js 0.170 | three.js authors | MIT |
 | Schibsted Grotesk font | The Schibsted-Grotesk Project Authors | SIL OFL 1.1 |
+| HDR skies in `hdri/` (Park, Dawn, Night, Sky, Forest, Sunset), from Poly Haven via the @pmndrs/assets package, resized to 512 × 256 | Poly Haven photographers | CC0 1.0 (public domain) |
 
 ## three.js
 

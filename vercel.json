@@ -6,7 +6,7 @@
   "outputDirectory": ".",
   "headers": [
     {
-      "source": "/(tex|fonts|lib)/(.*)",
+      "source": "/(tex|fonts|lib|hdri)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",
