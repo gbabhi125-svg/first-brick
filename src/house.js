@@ -1,7 +1,7 @@
 // Turns the house data into a few merged meshes, plus boxes for tapping things.
 import * as T from 'three';
 import { MATS, WALLS, OPENINGS, ITEMS, COLOURS, LEVELS, LEVEL_H, WALL_H, PLINTH, baseY, GLOWS, FESTS, LIGHTSETS } from './catalog.js';
-import { Bin, piece, tris } from './geom.js';
+import { Bin, piece, tris, BEVEL } from './geom.js';
 import { key, wallLen, horiz } from './state.js';
 
 const scaleOf = k => (MATS[k] && MATS[k].s) || 2;
@@ -60,13 +60,13 @@ function roomsOf(h, l, outdoor, X, Z) {
   }
   for (let x0 = 0; x0 < h.w; x0++) for (let z0 = 0; z0 < h.d; z0++) {
     const k0 = key(x0, z0); if (seen.has(k0) || outdoor.has(k0) || !f[k0]) continue;
-    let n = 0, sx = 0, sz = 0; const q = [[x0, z0]]; seen.add(k0);
+    let n = 0, sx = 0, sz = 0; const q = [[x0, z0]], cells = new Set(); seen.add(k0);
     while (q.length) {
-      const [x, z] = q.pop(); n++; sx += x + 0.5; sz += z + 0.5;
+      const [x, z] = q.pop(); n++; sx += x + 0.5; sz += z + 0.5; cells.add(key(x, z));
       const go = (nx, nz, wall) => { const k = key(nx, nz); if (nx < 0 || nz < 0 || nx >= h.w || nz >= h.d || block.has(wall) || seen.has(k) || outdoor.has(k) || !f[k]) return; seen.add(k); q.push([nx, nz]); };
       go(x - 1, z, 'v' + x + ',' + z); go(x + 1, z, 'v' + (x + 1) + ',' + z); go(x, z - 1, 'h' + x + ',' + z); go(x, z + 1, 'h' + x + ',' + (z + 1));
     }
-    if (n >= 4) rooms.push([X(sx / n), baseY(l) + 2.1, Z(sz / n), n]);
+    if (n >= 4) rooms.push([X(sx / n), baseY(l) + 2.1, Z(sz / n), n, cells, l]);
   }
   return rooms;
 }
@@ -75,6 +75,7 @@ function roomsOf(h, l, outdoor, X, Z) {
 export function buildHouse(h, opts = {}) {
   const top = opts.top ?? LEVELS - 1, cut = opts.cut ?? -1, roofTop = opts.roofs ?? LEVELS, only = opts.only, skip = opts.skip;
   const X = gx => gx - h.w / 2, Z = gz => gz - h.d / 2;
+  BEVEL.on = !!opts.bevel;
   const bin = new Bin(), picks = [], lights = [], contacts = { blobs: [], bands: [] }, models = [], roofFaces = [];
   const tiled = m => m === 'roof_mangalore' || m === 'roof_clay';
   const holes = stairHoles(h);
@@ -85,7 +86,9 @@ export function buildHouse(h, opts = {}) {
   // which faces of a wall, at distance u along it, look outdoors: [low side, high side]
   const outSides = (w, u) => { const c = Math.floor((horiz(w) ? w.x1 : w.z1) + u); return horiz(w) ? [!indoor(w.l, c, w.z1 - 1), !indoor(w.l, c, w.z1)] : [!indoor(w.l, w.x1 - 1, c), !indoor(w.l, w.x1, c)]; };
   // festive decorations
-  const F = h.fest && h.fest.on ? h.fest : null, FD = F ? (FESTS[F.f] || FESTS.diwali) : null;
+  // a build in stages, as on a building site: the slab, the frame, the roof, the finish, then the furniture
+  const stage = opts.stage, early = stage && stage !== 'home', noWalls = stage === 'slab', noRoof = stage === 'slab' || stage === 'frame';
+  const F = h.fest && h.fest.on && !early ? h.fest : null, FD = F ? (FESTS[F.f] || FESTS.diwali) : null;
   const pal = F ? ((LIGHTSETS[F.pal] && LIGHTSETS[F.pal].pal) || FD.pal) : null;
   let nb = 0;
   const spacing = F ? Math.max(1, h.walls.reduce((n, w) => n + wallLen(w), 0) / 500) : 1; // big houses get fewer, wider-spaced bulbs
@@ -125,7 +128,7 @@ export function buildHouse(h, opts = {}) {
   }
 
   // walls with their doors and windows
-  for (const w of only ? [] : h.walls) {
+  for (const w of only || noWalls ? [] : h.walls) {
     if (w.l > top) continue;
     const K = WALLS[w.k]; if (!K) continue;
     const hz = horiz(w), L = wallLen(w), ox = X(w.x1), oz = Z(w.z1);
@@ -267,7 +270,7 @@ export function buildHouse(h, opts = {}) {
   }
 
   // roofs
-  for (const r of only ? [] : h.roofs) {
+  for (const r of only || noRoof ? [] : h.roofs) {
     if (r.l > top || r.l >= roofTop) continue;
     const y = baseY(r.l) + WALL_H, x1 = X(r.x1), x2 = X(r.x2), z1 = Z(r.z1), z2 = Z(r.z2), o = 0.45, m = r.m;
     let ymax = y + 0.3;
@@ -358,6 +361,7 @@ export function buildHouse(h, opts = {}) {
   for (const i of h.items) {
     if (i.l > top || (only && i.id !== only) || i.id === skip) continue;
     const d = ITEMS[i.k]; if (!d || (opts.noHang && d.hang)) continue;
+    if (early && (noWalls || (d.cat !== 'build'))) continue;
     const y = surfaceY(h, i.l, i.x, i.z), wx = X(i.x), wz = Z(i.z), rot = i.r * Math.PI / 4;
     let box;
     if (d.stair) {
@@ -380,7 +384,7 @@ export function buildHouse(h, opts = {}) {
   }
 
   // soft dark shading where walls meet the floor or the ground, so nothing looks pasted on
-  if (!only) for (const w of h.walls) {
+  if (!only && !noWalls) for (const w of h.walls) {
     const W0 = WALLS[w.k]; if (w.l > top || W0.frame || W0.h < 0.9) continue;
     const hz = horiz(w), L = wallLen(w), f = h.floors[w.l] || {}, doors = h.opens.filter(o => o.w === w.id && OPENINGS[o.k] && OPENINGS[o.k].s === 0);
     for (let u = 0; u < L; u++) {

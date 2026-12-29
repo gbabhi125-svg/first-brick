@@ -11,8 +11,33 @@ const unit = {
   o: new T.IcosahedronGeometry(0.5, 0), // a cheap ball for small things
 };
 
+// furniture-sized boxes get small chamfered edges on the better quality levels, so edges catch the light like real joinery
+export const BEVEL = { on: false };
+const bevelCache = new Map();
+function bevelBox(sx, sy, sz) {
+  const id = sx.toFixed(3) + ',' + sy.toFixed(3) + ',' + sz.toFixed(3); if (bevelCache.has(id)) return bevelCache.get(id).clone();
+  const h = [sx / 2, sy / 2, sz / 2], r = Math.min(0.02, Math.min(sx, sy, sz) * 0.22);
+  const Qp = (s, k) => h.map((v, j) => s[j] * (j === k ? v : v - r));
+  const pos = [], quad = pts => { tri(pts[0], pts[1], pts[2]); tri(pts[0], pts[2], pts[3]); };
+  function tri(a, b, c) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, mx = a[0] + b[0] + c[0], my = a[1] + b[1] + c[1], mz = a[2] + b[2] + c[2];
+    if (nx * mx + ny * my + nz * mz < 0) pos.push(...a, ...c, ...b); else pos.push(...a, ...b, ...c);
+  }
+  const sg = [-1, 1];
+  for (let k = 0; k < 3; k++) { const j = (k + 1) % 3, l = (k + 2) % 3; for (const sk of sg) { const S = (a, b) => { const s = [0, 0, 0]; s[k] = sk; s[j] = a; s[l] = b; return s; }; quad([Qp(S(-1, -1), k), Qp(S(1, -1), k), Qp(S(1, 1), k), Qp(S(-1, 1), k)]); } }
+  for (let k = 0; k < 3; k++) for (let m = k + 1; m < 3; m++) { const n = 3 - k - m; for (const a of sg) for (const b of sg) { const S = c => { const s = [0, 0, 0]; s[k] = a; s[m] = b; s[n] = c; return s; }; quad([Qp(S(-1), k), Qp(S(1), k), Qp(S(1), m), Qp(S(-1), m)]); } }
+  for (const a of sg) for (const b of sg) for (const c of sg) tri(Qp([a, b, c], 0), Qp([a, b, c], 1), Qp([a, b, c], 2));
+  const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+  g.setAttribute('uv', new T.Float32BufferAttribute(new Float32Array(pos.length / 3 * 2), 2));
+  if (bevelCache.size > 600) bevelCache.clear(); bevelCache.set(id, g); return g.clone();
+}
+
 // one piece: shape, centre, size, rotation (euler xyz)
 export function piece(shape, cx, cy, cz, sx, sy, sz, rx = 0, ry = 0, rz = 0) {
+  if (shape === 'b' && BEVEL.on && Math.max(sx, sy, sz) < 2.6 && Math.min(sx, sy, sz) >= 0.03) {
+    const g = bevelBox(sx, sy, sz); E.set(rx, ry, rz); Q.setFromEuler(E); M.compose(V.set(cx, cy, cz), Q, SC.set(1, 1, 1)); g.applyMatrix4(M); return g;
+  }
   const g = unit[shape].clone();
   E.set(rx, ry, rz); Q.setFromEuler(E); M.compose(V.set(cx, cy, cz), Q, SC.set(sx, sy, sz));
   g.applyMatrix4(M); return g;

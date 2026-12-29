@@ -38,3 +38,8 @@ THE SOFTWARE.
 ## CC BY 4.0 models
 
 The sofa, the damask chair and the potted plant are used under the Creative Commons Attribution 4.0 International licence (https://creativecommons.org/licenses/by/4.0/). They were compressed (textures resized to 512 px webp, meshes simplified and meshopt-compressed) for the web.
+
+## Code libraries
+
+- three-gpu-pathtracer 0.0.23 by Garrett Johnson, MIT licence (lib/licenses/three-gpu-pathtracer.txt). Used for Render.
+- three-mesh-bvh 0.8.3 by Garrett Johnson, MIT licence (lib/licenses/three-mesh-bvh.txt).

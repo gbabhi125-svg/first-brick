@@ -13,6 +13,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // real 3D models for some pieces (CC0 and CC BY 4.0 from the Khronos glTF sample assets), from Light quality up
 const MODELS = { sofa: 'GlamVelvetSofa', armchair: 'SheenChair', chair: 'ChairDamaskPurplegold', plant: 'DiffuseTransmissionPlant', mango: '@broad', neem: '@oak', palm: '@palm' };
@@ -76,7 +77,7 @@ export class World {
   draw() {
     const q = TIERS[this.tier];
     // soft shadows in corners and under furniture (ambient occlusion) on Ultra, and on High with a computer
-    const ao = !!(q.ao || (q.bloom && !this.mobile)), want = q.bloom ? (ao ? 'ao' : 'bloom') : '';
+    const ao = !!(q.ao || q.bloom), want = q.bloom ? (ao ? 'ao' : 'bloom') : '';
     if (want && this.r.isWebGLRenderer && this.composerKey !== want && !this.noBloom) {
       try {
         if (this.composer) this.composer.dispose();
@@ -95,6 +96,8 @@ export class World {
     const now = performance.now();
     const moving = this.ctl.enabled && this.ctl.update();
     if (this.onFrame) this.onFrame(now);
+    if (this.pt) { this.ptFrame(now); return; }
+    if (this.ptHold) return; // the finished picture stays on screen until you move
     const dt = Math.min(0.05, (now - (this.tick || now)) / 1000); this.tick = now;
     if (this.weather === 'rain') { this.rain.update(dt, now); this.cont = Math.max(this.cont, now + 100); }
     if (this.party) { const alive = this.fx.update(dt, now); this.halos.animate(now); this.cont = Math.max(this.cont, now + 100); if (!alive) { this.party = false; this.halos.animate(0, true); } }
@@ -133,6 +136,8 @@ export class World {
   }
   setTier(t) {
     t = Math.max(0, Math.min(TIERS.length - 1, t)); const prev = TIERS[this.tier]; this.tier = t; const q = TIERS[t];
+    // clean, true-colour whites like architectural renders (Khronos PBR Neutral), matched to the old brightness
+    if (q.std) { this.r.toneMapping = T.NeutralToneMapping; this.r.toneMappingExposure = 1.5; } else { this.r.toneMapping = T.ACESFilmicToneMapping; this.r.toneMappingExposure = 1.12; }
     this.resize();
     this.r.shadowMap.enabled = q.shadow > 0; this.r.shadowMap.type = T.PCFSoftShadowMap;
     this.sun.castShadow = q.shadow > 0;
@@ -177,7 +182,7 @@ export class World {
     const opt = { color: col || '#cccccc', vertexColors: vc };
     // plain painted walls and stone floors get a fine grain that keeps their own colour
     const grain = d && !d.t && q.tex ? (d.g === 'wall' ? 'p_plaster' : ['kota', 'redoxide', 'granite'].includes(key) ? 'p_slab' : null) : null;
-    if (grain) { const gm = this.texture(grain); if (gm) { opt.map = gm; if (q.normal && d.g === 'wall') { opt.bumpMap = gm; opt.bumpScale = 1.2; } } }
+    if (grain) { const gm = this.texture(grain); if (gm) { opt.map = gm; if (q.normal && d.g === 'wall') { opt.bumpMap = gm; opt.bumpScale = 0.45; } } }
     const map = d && d.t && q.tex ? this.texture(d.t) : null;
     if (map) {
       opt.map = map; opt.color = '#ffffff'; map.anisotropy = this.r.capabilities ? this.r.capabilities.getMaxAnisotropy() : 1;
@@ -291,10 +296,47 @@ export class World {
     const bb = new T.Box3(); for (const [, g] of meshes) { g.computeBoundingBox(); if (g.boundingBox.min.y < 1) bb.union(g.boundingBox); }
     if (!bb.isEmpty()) { const sz = bb.getSize(new T.Vector3()), c = bb.getCenter(new T.Vector3()); this.blob.scale.set(sz.x + 2.4, 1, sz.z + 2.4); this.blob.position.set(c.x, 0.035, c.z); this.blob.userData.on = true; } else this.blob.userData.on = false;
     this.blob.visible = this.blob.userData.on && !TIERS[this.tier].shadow;
-    for (const c of this.houseGroup.children) c.geometry.dispose();
+    for (const c of this.houseGroup.children) { c.geometry.dispose(); if (c.isLineSegments) c.material.dispose(); }
     this.houseGroup.clear();
-    for (const [k, g] of meshes) { const m = new T.Mesh(g, this.mat(k, true)); m.frustumCulled = false; m.matrixAutoUpdate = false; if (k === 'glass') m.renderOrder = 2; this.houseGroup.add(m); }
+    const st = this.stageMode;
+    if (st === 'plan') {
+      // the plan: white lines on blueprint blue
+      for (const [, g] of meshes) {
+        const e = new T.LineSegments(new T.EdgesGeometry(g, 28), new T.LineBasicMaterial({ color: '#eef6ff', transparent: true, opacity: 0.8, fog: false })); e.matrixAutoUpdate = false; this.houseGroup.add(e);
+        g.dispose();
+      }
+      this.dirty(); return;
+    }
+    for (const [k, g] of meshes) {
+      let key = k;
+      if (st === 'slab' || st === 'frame' || st === 'shell') {
+        // bare building site materials: concrete slab, red brick walls, concrete roof, no glass yet
+        if (k === 'glass') { g.dispose(); continue; }
+        const G = MATS[k] && MATS[k].g; key = G === 'wall' ? 'brick_red' : G === 'roof' ? 'roof_concrete' : G === 'floor' || k === 'plinth' ? 'concrete' : k;
+      }
+      const m = new T.Mesh(g, this.mat(key, true)); m.frustumCulled = false; m.matrixAutoUpdate = false; if (key === 'glass') m.renderOrder = 2; this.houseGroup.add(m);
+    }
     this.applyShadows(); this.dirty();
+  }
+  // building in stages: 'plan', 'slab', 'frame', 'shell', 'finish', or null for the finished home
+  setStage(st) {
+    const was = this.stageMode; this.stageMode = st || null;
+    if (st === 'plan') { if (!this.fogKeep) this.fogKeep = this.scene.fog; this.land.visible = false; }
+    else if (was === 'plan' && !this.studio) { this.land.visible = true; this.scene.fog = this.fogKeep || this.scene.fog; this.scene.background = null; this.rain.show(this.weather === 'rain'); }
+    if (st === 'plan' || was === 'plan') this.setTime(this.time);
+  }
+  planLook() {
+    if (!this.bpTex) {
+      const c = typeof document !== 'undefined' && document.createElement('canvas'), x = c && c.getContext && c.getContext('2d');
+      if (x) {
+        c.width = c.height = 512; const g = x.createRadialGradient(256, 220, 40, 256, 256, 380); g.addColorStop(0, '#2f63b8'); g.addColorStop(1, '#173a78'); x.fillStyle = g; x.fillRect(0, 0, 512, 512);
+        for (let i = 0; i <= 512; i += 16) { x.strokeStyle = i % 64 ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.16)'; x.lineWidth = 1; x.beginPath(); x.moveTo(i + 0.5, 0); x.lineTo(i + 0.5, 512); x.moveTo(0, i + 0.5); x.lineTo(512, i + 0.5); x.stroke(); }
+        this.bpTex = new T.CanvasTexture(c); this.bpTex.colorSpace = T.SRGBColorSpace;
+      }
+    }
+    this.atmo.visible = false; this.sky.visible = false; this.clouds.visible = false; this.stars.visible = false; this.sunS.visible = false; this.moonS.visible = false; this.rain.lines.visible = false;
+    this.scene.background = this.bpTex || new T.Color('#1f4a94'); this.scene.fog = null; this.halos.setNight(0);
+    if (this.bloom) { this.bloom.strength = 0; }
   }
   applyShadows() {
     const on = TIERS[this.tier].shadow > 0;
@@ -381,26 +423,113 @@ export class World {
     this.placeLamps();
     const s = this.sun.shadow.camera; s.left = s.bottom = -R; s.right = s.top = R; s.near = 1; s.far = R * 5; s.updateProjectionMatrix(); this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.03;
     for (const [ck, m] of this.mats) { const k = m.userData.key; if (k === 'glass' || k === 'glow') m.emissiveIntensity = k === 'glow' ? 0.15 + this.night * 1.4 : this.night * 0.85; }
-    this.skyEnv(); if (this.studio) this.studioLight(); this.dirty();
+    this.skyEnv(); if (this.studio) this.studioLight(); else if (this.stageMode === 'plan') this.planLook(); this.dirty();
   }
   // Dollhouse view: the land and sky give way to a clean studio backdrop, soft even light and a shadow on an unseen floor
+  // ---------- Render: a still picture traced with real bouncing light (three-gpu-pathtracer, MIT)
+  canRender() { return !!(TIERS[this.tier].std && this.r.isWebGLRenderer && this.r.capabilities && this.r.capabilities.isWebGL2 !== false); }
+  async renderStill(onProgress) {
+    if (this.pt) return;
+    const lib = await import('three-gpu-pathtracer');
+    const { FullScreenQuad } = await import('three/addons/postprocessing/Pass.js');
+    if (!this.ptr) {
+      const p = this.ptr = new lib.WebGLPathTracer(this.r);
+      p.renderDelay = 0; p.minSamples = 1; p.fadeDuration = 250; p.rasterizeScene = false; p.dynamicLowRes = false;
+      p.tiles.set(this.mobile ? 3 : 2, this.mobile ? 3 : 2); p.bounces = this.mobile ? 4 : 7; p.filterGlossyFactor = 0.5;
+      if (p.textureSize) p.textureSize.set(this.mobile ? 512 : 1024, this.mobile ? 512 : 1024);
+      p.renderScale = this.mobile ? 0.8 : 1;
+      this.ptDenoise = new FullScreenQuad(new lib.DenoiseMaterial());
+      this.ptLib = lib;
+    }
+    const lib2 = this.ptLib, R = Math.max(this.size || 12, 12), keep = { env: this.scene.environment, envI: this.scene.environmentIntensity, bg: this.scene.background, fog: this.scene.fog, hidden: [], added: [], sun: this.sun.intensity, ctl: this.ctl.enabled }, inst = [];
+    // what the tracer cannot draw (sky shader, sprites, many-copy meshes) steps aside; it brings its own light
+    this.scene.traverse(o => {
+      if (!o.visible) return;
+      const m = o.material, bad = o.isInstancedMesh || o.isPoints || o.isSprite || o.isLine || o === this.overlay || o === this.blob || o === this.catcher ||
+        (o.isMesh && m && (m.isShaderMaterial || m.isShadowMaterial || m.side === T.BackSide || (m.isMeshBasicMaterial && m.transparent)));
+      if (bad) { o.visible = false; keep.hidden.push(o); if (o.isInstancedMesh && !Array.isArray(m) && !m.isShaderMaterial) inst.push(o); }
+    });
+    // many-copy meshes (trees, roof tiles, rocks, grass) are copied out as plain meshes so they appear in the picture
+    let budget = this.mobile ? 250000 : 700000;
+    for (const o of inst) {
+      const g0 = o.geometry, per = (g0.index ? g0.index.count : g0.attributes.position.count) / 3, n = o.count;
+      if (!n || per * n > budget) continue; budget -= per * n;
+      const base = g0.index ? g0.toNonIndexed() : g0.clone(), parts = [], M = new T.Matrix4();
+      for (const k of Object.keys(base.attributes)) if (!['position', 'normal', 'uv'].includes(k)) base.deleteAttribute(k);
+      for (let i = 0; i < n; i++) { o.getMatrixAt(i, M); M.premultiply(o.matrixWorld); parts.push(base.clone().applyMatrix4(M)); }
+      const merged = mergeGeometries(parts); parts.forEach(g => g.dispose()); base.dispose(); if (!merged) continue;
+      const mesh = new T.Mesh(merged, o.material); mesh.castShadow = o.castShadow; mesh.receiveShadow = o.receiveShadow; mesh.userData.sharedMat = true;
+      this.scene.add(mesh); keep.added.push(mesh);
+    }
+    if (this.studio) {
+      const env = new lib2.GradientEquirectTexture(64); env.topColor.set('#ffffff'); env.bottomColor.set('#d8cab6'); env.exponent = 2; env.update();
+      const soft = new T.RectAreaLight('#fff8ef', 2.2, R * 1.6, R * 1.6); soft.position.copy(this.sun.position).setLength(R * 2.4); soft.lookAt(0, 0, 0);
+      this.scene.add(soft); keep.added.push(soft, env);
+      this.scene.environment = env; this.scene.environmentIntensity = 0.3; this.sun.intensity = 0.6;
+    } else {
+      const day = 1 - this.night, sky = new lib2.GradientEquirectTexture(64); sky.topColor.set(day > 0.5 ? '#5f94cf' : '#16213a'); sky.bottomColor.set(day > 0.5 ? '#dfe9f2' : '#3a3550'); sky.update(); keep.added.push(sky);
+      const rt = this.hdris && await this.hdris.get(this.hdriFor());
+      this.scene.background = sky; this.scene.environment = rt && rt.raw ? rt.raw : sky; const nm = this.hdriFor(); this.scene.environmentIntensity = rt && rt.raw ? (nm === 'night' ? 0.25 : nm === 'dawn' ? 0.6 : 0.75) : 0.35;
+    }
+    this.scene.fog = null; this.ctl.enabled = false;
+    this.pt = { keep, start: performance.now(), onProgress, goal: this.mobile ? 96 : 320, limit: this.mobile ? 30000 : 40000 };
+    try { this.ptr.setScene(this.scene, this.cam); this.ptr.reset(); }
+    catch (e) { this.stopRender(); throw e; }
+    return new Promise(res => { this.pt.done = res; });
+  }
+  ptFrame(now) {
+    const s = this.pt; if (!s) return;
+    try { this.ptr.renderSample(); } catch (e) { const d = s.done; this.stopRender(); d(null); return; }
+    const n = this.ptr.samples, t = now - s.start, f = Math.min(1, Math.max(n / s.goal, n >= 24 ? t / s.limit : 0));
+    if (s.onProgress) s.onProgress(f, n, this.ptr.isCompiling);
+    if (f < 1) return;
+    // finish: a gentle edge-keeping denoise, then copy the picture before the screen is cleared
+    const q = this.ptDenoise, u = q.material.uniforms; u.map.value = this.ptr.target.texture; u.sigma.value = 2.2; u.kSigma.value = 1.5; u.threshold.value = 0.06; u.opacity.value = 1;
+    this.r.setRenderTarget(null); q.render(this.r);
+    let out = null;
+    try { out = document.createElement('canvas'); out.width = this.canvas.width; out.height = this.canvas.height; out.getContext('2d').drawImage(this.canvas, 0, 0); } catch { out = null; }
+    const d = s.done; s.finished = true; this.pt = null; this.ptHold = s; d(out);
+  }
+  // back to the live view
+  stopRender() {
+    const s = this.pt || this.ptHold; this.pt = null; this.ptHold = null; if (!s) return;
+    const k = s.keep;
+    k.hidden.forEach(o => { o.visible = true; });
+    k.added.forEach(o => { if (o.isObject3D) { this.scene.remove(o); if (o.geometry) o.geometry.dispose(); if (o.material && !o.userData.sharedMat) o.material.dispose(); } else if (o.dispose) o.dispose(); });
+    this.scene.environment = k.env; this.scene.environmentIntensity = k.envI; this.scene.background = k.bg; this.scene.fog = k.fog; this.sun.intensity = k.sun; this.ctl.enabled = k.ctl;
+    if (s.done && !s.finished) s.done(null);
+    this.dirty();
+  }
   setStudio(on) {
     this.studio = on;
     if (!this.catcher) {
       this.catcher = new T.Mesh(new T.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), new T.ShadowMaterial({ opacity: 0.32 })); this.catcher.receiveShadow = true; this.catcher.position.y = 0.002; this.catcher.visible = false; this.scene.add(this.catcher);
       const c = typeof document !== 'undefined' && document.createElement('canvas'), x = c && c.getContext && c.getContext('2d');
-      if (x) { c.width = 8; c.height = 256; const g = x.createLinearGradient(0, 0, 0, 256); g.addColorStop(0, '#2c5aa6'); g.addColorStop(0.55, '#1d3f7d'); g.addColorStop(1, '#0d1f42'); x.fillStyle = g; x.fillRect(0, 0, 8, 256); this.studioBg = new T.CanvasTexture(c); this.studioBg.colorSpace = T.SRGBColorSpace; }
+      if (x) { c.width = 8; c.height = 256; const g = x.createLinearGradient(0, 0, 0, 256); g.addColorStop(0, '#f6f1ea'); g.addColorStop(0.55, '#e9e0d4'); g.addColorStop(1, '#d6c9b8'); x.fillStyle = g; x.fillRect(0, 0, 8, 256); this.studioBg = new T.CanvasTexture(c); this.studioBg.colorSpace = T.SRGBColorSpace; }
       this.fogKeep = this.scene.fog;
     }
-    this.catcher.visible = on; this.land.visible = !on;
+    this.catcher.visible = false; this.land.visible = !on;
+    // a soft cream base under the house, with rounded edges, like a model on a stand
+    if (this.plinth) { this.scene.remove(this.plinth); this.plinth.geometry.dispose(); this.plinth = null; }
+    if (on) {
+      const w = (this.plotW || this.size || 12) + 4, d = (this.plotD || this.size || 12) + 4, r = Math.min(w, d) * 0.18, sh = new T.Shape(), x0 = -w / 2, z0 = -d / 2;
+      sh.moveTo(x0 + r, z0); sh.lineTo(x0 + w - r, z0); sh.quadraticCurveTo(x0 + w, z0, x0 + w, z0 + r); sh.lineTo(x0 + w, z0 + d - r); sh.quadraticCurveTo(x0 + w, z0 + d, x0 + w - r, z0 + d);
+      sh.lineTo(x0 + r, z0 + d); sh.quadraticCurveTo(x0, z0 + d, x0, z0 + d - r); sh.lineTo(x0, z0 + r); sh.quadraticCurveTo(x0, z0, x0 + r, z0);
+      const g = new T.ExtrudeGeometry(sh, { depth: 0.36, bevelEnabled: true, bevelSize: 0.12, bevelThickness: 0.12, bevelSegments: 4, curveSegments: 12 }).rotateX(Math.PI / 2);
+      g.translate(0, -0.14, 0); // the bevel stands 0.12 above the top face
+      this.plinthMat = this.plinthMat || new T.MeshStandardMaterial({ color: '#ece3d7', roughness: 0.82 });
+      this.plinth = new T.Mesh(g, this.plinthMat); this.plinth.receiveShadow = true; this.scene.add(this.plinth);
+    }
     if (!on) { this.scene.fog = this.fogKeep; this.rain.show(this.weather === 'rain'); }
     this.setTime(this.time);
   }
   studioLight() {
     const R = Math.max(this.size || 12, 12);
     this.atmo.visible = false; this.sky.visible = false; this.clouds.visible = false; this.stars.visible = false; this.sunS.visible = false; this.moonS.visible = false; this.rain.lines.visible = false;
-    this.scene.background = this.studioBg || new T.Color('#1d3f7d'); this.scene.fog = null;
-    this.sun.position.set(-R * 0.7, R * 2.1, R * 1.2); this.sun.color.set('#fff6ec'); this.sun.intensity = 2.3;
+    this.scene.background = this.studioBg || new T.Color('#e9e0d4'); this.scene.fog = null;
+    // the light follows the time of day, from soft morning to warm evening, always bright enough to see inside
+    const a = Math.min(1, Math.max(0, (this.time - 6) / 12)) * Math.PI, up = Math.sin(a);
+    this.sun.position.set(Math.cos(a) * R * 1.6, R * (0.7 + up * 1.5), R * 1.1); this.sun.color.set('#ffd6aa').lerp(new T.Color('#fff7ee'), up); this.sun.intensity = 1.7 + up * 0.7;
     this.hemi.color.set('#ffffff'); this.hemi.groundColor.set('#d9cfc3'); this.hemi.intensity = TIERS[this.tier].std ? 0.55 : 1.1;
     this.halos.setNight(0); this.night = 0;
     if (this.bloom) { this.bloom.strength = 0.1; this.bloom.threshold = 1; }
@@ -415,7 +544,7 @@ export class World {
     if (this.hdris.has(name)) return this.hdris.get(name);
     const p = new EXRLoader().loadAsync('hdri/' + name + '.exr').then(tex => {
       if (!this.pmrem) this.pmrem = new T.PMREMGenerator(this.r);
-      tex.mapping = T.EquirectangularReflectionMapping; const rt = this.pmrem.fromEquirectangular(tex); tex.dispose(); return rt;
+      tex.mapping = T.EquirectangularReflectionMapping; const rt = this.pmrem.fromEquirectangular(tex); rt.raw = tex; return rt;
     }).catch(() => null);
     this.hdris.set(name, p); return p;
   }
@@ -463,7 +592,7 @@ export class World {
     this.land.traverse(o => { if (o.geometry) o.geometry.dispose(); });
     if (this.scatterG) { this.scatterG.userData.mat.dispose(); this.scatterG = null; }
     this.landMats.forEach(m => m.dispose()); this.landMats = [];
-    this.land.clear(); this.size = Math.max(w, d); this.site = site;
+    this.land.clear(); this.size = Math.max(w, d); this.plotW = w; this.plotD = d; this.site = site;
     const S = SITES[site] || SITES.flat, R = 90, seg = ['hill', 'river', 'beach', 'estate', 'lake'].includes(site) ? 80 : site === 'himalaya' ? 110 : 48;
     const hx = w / 2 + 2, hz = d / 2 + 2;
     const height = (x, z) => {
