@@ -39,7 +39,7 @@ export function start(opts = {}) {
     need = false;
     const o = viewOpts(); if (drag) o.skip = drag.id;
     const r = buildHouse(store.h, o);
-    W.setHouse(r.meshes, r.lights); W.setRooms(r.rooms); picks = r.picks; showSel(); stats();
+    W.setHouse(r.meshes, r.lights); W.setRooms(r.rooms); W.setContacts(r.contacts); picks = r.picks; showSel(); stats();
   }
   function startDrag(it) {
     drag = { id: it.id, x: it.x, z: it.z, group: new T.Group() };
@@ -108,7 +108,7 @@ export function start(opts = {}) {
 
   // ---------- gestures
   const pointers = new Map(); let g = null; // current one-finger gesture
-  const dragTool = () => ['room', 'floor', 'wall', 'roof'].includes(ui.tab);
+  const dragTool = () => !ui.clean && ['room', 'floor', 'wall', 'roof'].includes(ui.tab);
   function setControlsFor(oneFingerFree) {
     W.ctl.touches.ONE = oneFingerFree ? (ui.top ? T.TOUCH.PAN : T.TOUCH.ROTATE) : null;
     W.ctl.touches.TWO = oneFingerFree ? T.TOUCH.DOLLY_PAN : T.TOUCH.DOLLY_ROTATE;
@@ -217,6 +217,7 @@ export function start(opts = {}) {
   function tap(e) {
     const l = ui.level, h = store.h;
     if (ui.party || ui.shot) return;
+    if (!$('dock').classList.contains('min') && (ui.tab === 'view' || ui.clean) && small()) foldDock(true);
     if (ui.tab === 'view') { const p = pickAt(e); select(p ? { t: p.t, id: p.id } : null); return; }
     if (ui.tab === 'door') {
       const p = pickAt(e, p => (p.t === 'wall' || p.t === 'open') && levelOf(p) === l);
@@ -320,9 +321,16 @@ export function start(opts = {}) {
   };
   function tabs() {
     const N = $('tabs'); N.innerHTML = '';
-    for (const [id, n] of TABS) { const b = el(`<button aria-current="${ui.tab === id ? 'page' : 'false'}"><svg viewBox="0 0 24 24">${ICON[id]}</svg>${n}</button>`); b.onclick = () => setTab(id); N.append(b); }
+    for (const [id, n] of TABS) { const b = el(`<button aria-current="${ui.tab === id ? 'page' : 'false'}"><svg viewBox="0 0 24 24">${ICON[id]}</svg>${n}</button>`); b.onclick = () => { if (ui.tab === id) return foldDock(!$('dock').classList.contains('min')); setTab(id); }; N.append(b); }
+  }
+  // the options panel folds down to just the tabs, so the house can fill the screen
+  const small = () => (innerHeight || 800) < 900 || (innerWidth || 1000) < 700;
+  function foldDock(min) {
+    $('dock').classList.toggle('min', !!min); $('dockh').setAttribute('aria-expanded', String(!min));
+    requestAnimationFrame(() => document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px'));
   }
   function setTab(id) {
+    foldDock(id === 'view' && small());
     ui.tab = id; ui.cut = null; W.ambient = id === 'view'; W.dirty(); if (id !== 'edit' && id !== 'view' && id !== 'furn' && id !== 'garden' && id !== 'door') select(null);
     tabs(); options(); setControlsFor(!dragTool()); drawGrid(); rebuild(); $('cut').setAttribute('aria-pressed', String(viewOpts().cut >= 0));
   }
@@ -333,7 +341,7 @@ export function start(opts = {}) {
   };
   function row(label, items, value, set) {
     const r = el(`<div class="row"><div class="scroll"><span class="lab">${esc(label)}</span></div></div>`), sc = r.lastChild;
-    for (const [id, n, swatch] of items) { const b = el(`<button class="chip" aria-pressed="${id === value}">${swatch ? `<i style="${swatch}"></i>` : ''}${esc(n)}</button>`); b.onclick = () => { set(id); options(); }; sc.append(b); }
+    for (const [id, n, swatch] of items) { const b = el(`<button class="chip" aria-pressed="${id === value}">${swatch ? `<i style="${swatch}"></i>` : ''}${esc(n)}</button>`); b.onclick = () => { set(id); options(); if (ui.tab === 'view' && small()) setTimeout(() => foldDock(true), 350); }; sc.append(b); }
     return r;
   }
   const matItems = gname => matsOf(gname).map(k => [k, MATS[k].n, sw(k)]);
@@ -454,6 +462,11 @@ export function start(opts = {}) {
   }
   function nudge(ax, ay) { const d = W.cam.position.distanceTo(W.ctl.target) * 0.12; slideBy(ax * d, -ay * d); }
   $('home').onclick = () => { if (ui.walking) return; setTop(false); aim(); };
+  $('dockh').onclick = () => foldDock(!$('dock').classList.contains('min'));
+  $('moreb').onclick = () => { const m = $('more'); m.hidden = !m.hidden; $('moreb').setAttribute('aria-expanded', String(!m.hidden)); $('moreb').setAttribute('aria-pressed', String(!m.hidden)); };
+  // one tap hides every button for a clear view of the house; the small eye brings them back
+  function clean(on) { ui.clean = on; document.body.classList.toggle('clean', on); setControlsFor(!dragTool()); if (on) { select(null); toast('Clear view. Tap the eye to bring the buttons back.'); } W.dirty(); }
+  $('hideui').onclick = () => clean(true); $('showui').onclick = () => clean(false);
   const sph = new T.Spherical();
   function zoomBy(k) { const d = W.cam.position.clone().sub(W.ctl.target); d.setLength(S.clamp(d.length() * k, W.ctl.minDistance, W.ctl.maxDistance)); W.cam.position.copy(W.ctl.target).add(d); W.ctl.update(); W.dirty(); }
   function padFrame(now) {

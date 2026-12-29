@@ -9,14 +9,16 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { makeTree, makeRock, windy } from './nature.js';
 
 export const TIERS = [
   { n: 'Lightest', pr: 0.75, tex: false, shadow: 0, std: false, grass: 1500 },
-  { n: 'Light', pr: 1.25, tex: true, shadow: 1024, std: false, grass: 4000 },
-  { n: 'Balanced', pr: 1.5, tex: true, shadow: 2048, std: true, normal: true, grass: 7000 },
-  { n: 'High', pr: 2, tex: true, shadow: 2048, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 9000 },
-  { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 14000, ao: true },
+  { n: 'Light', pr: 1.5, tex: true, shadow: 1024, std: true, normal: true, sky: true, grass: 4000 },
+  { n: 'Balanced', pr: 2, tex: true, shadow: 2048, std: true, normal: true, sky: true, wind: true, grass: 7000 },
+  { n: 'High', pr: 2, tex: true, shadow: 2048, std: true, normal: true, sky: true, bloom: true, lamps: true, wind: true, grass: 9000 },
+  { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true, sky: true, bloom: true, lamps: true, wind: true, grass: 14000, ao: true },
 ];
 
 export class World {
@@ -88,6 +90,7 @@ export class World {
     const dt = Math.min(0.05, (now - (this.tick || now)) / 1000); this.tick = now;
     if (this.weather === 'rain') { this.rain.update(dt, now); this.cont = Math.max(this.cont, now + 100); }
     if (this.party) { const alive = this.fx.update(dt, now); this.halos.animate(now); this.cont = Math.max(this.cont, now + 100); if (!alive) { this.party = false; this.halos.animate(0, true); } }
+    if (this.atmo.visible) this.atmo.position.copy(this.cam.position);
     if (this.ambient && TIERS[this.tier].wind) this.cont = Math.max(this.cont, now + 100); // leaves and water move while looking around
     if (!(this.need || moving || now < this.cont)) { this.last = 0; return; }
     this.need = false;
@@ -170,13 +173,31 @@ export class World {
     }
     if (q.std) {
       const shiny = key === 'glass' || key === 'water' || key === 'pool' ? 0.05 : (key.startsWith('marble') || key === 'granite' || key === 'onyx' || key === 'chess') ? 0.22 : key === 'steel' || key === 'gold' ? 0.32 : ['oak', 'walnut', 'herring', 'kota', 'redoxide', 'mosaic', 'athangudi'].includes(key) ? 0.5 : 0.88;
-      Object.assign(opt, { roughness: shiny, metalness: key === 'steel' || key === 'gold' ? 0.8 : key === 'glass' ? 0.2 : 0 }); m = new T.MeshStandardMaterial(opt);
+      Object.assign(opt, { roughness: shiny, metalness: key === 'steel' || key === 'gold' ? 0.8 : key === 'glass' ? 0.2 : 0 });
+      if (shiny >= 0.5 && key !== 'pool' && key !== 'water') { const rm = this.texture('p_rough', true); if (rm) { opt.roughnessMap = rm; opt.roughness = Math.min(1, shiny + 0.08); } }
+      m = new T.MeshStandardMaterial(opt);
     }
     else m = new T.MeshLambertMaterial(opt);
     if (key === 'glass' || key === 'glow') { m.emissive = new T.Color(key === 'glow' ? '#ffcf7a' : '#ffb85c'); m.emissiveIntensity = key === 'glow' ? 0.15 + this.night * 1.4 : this.night * 0.85; }
     m.userData.key = key; this.mats.set(ck, m); return m;
   }
 
+  // soft contact shadows: one batch of blobs under furniture and pillars, one of strips along the foot of walls
+  setContacts(c) {
+    for (const k of ['cBlobs', 'cBands']) if (this[k]) { this.scene.remove(this[k]); this[k].geometry.dispose(); this[k] = null; }
+    if (!c) return;
+    const mk = (list, tex, geo, op) => {
+      if (!list.length) return null; const map = tex === 'blob' ? ctex('blob') : this.texture(tex); if (!map) return null;
+      const m = this.cMats && this.cMats[tex] || new T.MeshBasicMaterial({ color: '#000000', map, transparent: true, opacity: op, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, fog: true });
+      this.cMats = this.cMats || {}; this.cMats[tex] = m;
+      const im = new T.InstancedMesh(geo, m, list.length), M = new T.Matrix4(), q = new T.Quaternion(), v = new T.Vector3(), s = new T.Vector3(), up = new T.Vector3(0, 1, 0);
+      list.forEach(([x, y, z, sx, sz, r], i) => im.setMatrixAt(i, M.compose(v.set(x, y, z), q.setFromAxisAngle(up, r), s.set(sx, 1, sz))));
+      im.renderOrder = 1; im.frustumCulled = false; this.scene.add(im); return im;
+    };
+    this.cBlobs = mk(c.blobs, 'blob', new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), 0.6);
+    this.cBands = mk(c.bands, 'p_band', new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0, 0.5), 0.7);
+    this.dirty();
+  }
   setHouse(meshes, lights) {
     if (lights) this.halos.set(lights);
     const bb = new T.Box3(); for (const [, g] of meshes) { g.computeBoundingBox(); if (g.boundingBox.min.y < 1) bb.union(g.boundingBox); }
@@ -198,6 +219,12 @@ export class World {
     const g = new T.SphereGeometry(450, 32, 15); g.setAttribute('color', new T.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3));
     this.sky = new T.Mesh(g, new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide, fog: false, depthWrite: false }));
     this.sky.renderOrder = -10; this.sky.frustumCulled = false; this.scene.add(this.sky);
+    // Light and up: a real sky, with the blue and the haze worked out from sunlight scattering in the air
+    this.atmo = new Sky(); this.atmo.scale.setScalar(440); this.atmo.renderOrder = -10; this.atmo.frustumCulled = false; this.atmo.visible = false;
+    this.skyGain = { value: 0.42 };
+    this.atmo.material.onBeforeCompile = sh => { sh.uniforms.uGain = this.skyGain; sh.fragmentShader = 'uniform float uGain;\n' + sh.fragmentShader.replace('#include <tonemapping_fragment>', 'gl_FragColor.rgb *= uGain;\n#include <tonemapping_fragment>'); };
+    this.atmo.material.customProgramCacheKey = () => 'first-brick-sky';
+    this.scene.add(this.atmo);
     const sp = (name, size, add) => { const map = ctex(name); const s = new T.Sprite(new T.SpriteMaterial({ map, transparent: true, depthWrite: false, fog: false, blending: add ? T.AdditiveBlending : T.NormalBlending })); s.scale.set(size, size, 1); s.renderOrder = -9; s.visible = !!map; s.userData.ok = !!map; this.scene.add(s); return s; };
     this.sunS = sp('sun', 90, true); this.moonS = sp('moon', 34, false);
     let k = 11; const rnd = () => (k = (k * 16807) % 2147483647) / 2147483647;
@@ -233,14 +260,14 @@ export class World {
     const dusk = day * cl(1 - el / 0.4) * cl((el + 0.15) / 0.15);
     this.night = 1 - day;
     const R = Math.max(this.size || 20, 20);
-    const sunDir = new T.Vector3(Math.cos(a), el, -0.45).normalize(), moonDir = new T.Vector3(-0.55, 0.7, -0.45).normalize();
-    const lit = el > -0.06 ? new T.Vector3(Math.cos(a), Math.max(0.2, el), -0.45).normalize() : moonDir;
+    const sunDir = new T.Vector3(Math.cos(a), el * 0.8, 0.55).normalize(), moonDir = new T.Vector3(-0.55, 0.7, -0.45).normalize();
+    const lit = el > -0.06 ? new T.Vector3(Math.cos(a), Math.max(0.2, el * 0.8), 0.55).normalize() : moonDir;
     this.sun.position.copy(lit).multiplyScalar(R * 1.9);
     const warm = new T.Color('#ffb070'), noon = new T.Color('#fff4e2'), moon = new T.Color('#9fb6ff');
     this.sun.color.copy(warm).lerp(noon, cl(el * 1.6)).lerp(moon, cl((this.night - 0.5) * 2));
     this.sun.intensity = el > -0.06 ? 0.25 + day * 2.7 : 0.5;
     this.hemi.intensity = (0.3 + day * 0.85) * (TIERS[this.tier].std ? 0.45 : 1);
-    this.hemi.color.set('#6c80c0').lerp(new T.Color('#cfe3ff'), day); this.hemi.groundColor.set('#2b2721').lerp(new T.Color('#6b5a43'), day);
+    this.hemi.color.set('#6c80c0').lerp(new T.Color('#9fcbea'), day); this.hemi.groundColor.set('#2b2721').lerp(new T.Color('#c2a887'), day);
     const zen = new T.Color('#050b1f').lerp(new T.Color('#3f7fcb'), day), hor = new T.Color('#1a2850').lerp(new T.Color('#c6dff0'), day);
     const glow = new T.Color('#ff9257'); hor.lerp(new T.Color('#f3a77c'), dusk * 0.75); zen.lerp(new T.Color('#5a5f9e'), dusk * 0.35);
     const wet = this.weather === 'rain' ? 1 : this.weather === 'cloudy' ? 0.55 : 0, grey = new T.Color('#8b939c').multiplyScalar(0.25 + day * 0.75);
@@ -249,8 +276,15 @@ export class World {
     this.scene.fog.near = (hima ? 50 : 75) - wet * 40; this.scene.fog.far = (hima ? 560 : 260) - wet * 120;
     if (hima) { zen.lerp(new T.Color('#2f6fc4'), day * 0.5); hor.lerp(new T.Color('#dfe8f2'), day * 0.6); }
     this.paintSky(zen, hor, glow, sunDir, dusk);
+    const real = !!TIERS[this.tier].sky && this.night < 0.6 && wet < 0.5;
+    this.atmo.visible = real; this.sky.visible = !real;
+    if (real) {
+      const u = this.atmo.material.uniforms, hima = this.site === 'himalaya';
+      u.sunPosition.value.copy(sunDir); u.turbidity.value = (hima ? 2.2 : 4.5) + wet * 6; u.rayleigh.value = (hima ? 0.9 : 1.4) + dusk * 1.6; u.mieCoefficient.value = 0.004 + dusk * 0.004; u.mieDirectionalG.value = 0.82;
+      this.skyGain.value = 0.32 + (1 - day) * 0.5;
+    }
     this.scene.background = hor; this.scene.fog.color.copy(hor);
-    if (this.sunS.userData.ok) { this.sunS.position.copy(sunDir).multiplyScalar(400); this.sunS.visible = el > -0.1 && wet < 0.5; this.sunS.material.color.set('#ffb070').lerp(new T.Color('#ffffff'), cl(el * 2.5)); }
+    if (this.sunS.userData.ok) { this.sunS.position.copy(sunDir).multiplyScalar(400); this.sunS.visible = el > -0.1 && wet < 0.5 && !real; this.sunS.material.color.set('#ffb070').lerp(new T.Color('#ffffff'), cl(el * 2.5)); }
     if (this.moonS.userData.ok) { this.moonS.position.copy(moonDir).multiplyScalar(400); this.moonS.visible = this.night > 0.3 && wet < 0.5; this.moonS.material.opacity = cl((this.night - 0.3) / 0.5); }
     this.stars.material.opacity = cl((this.night - 0.45) / 0.45) * (1 - wet); this.stars.visible = this.stars.material.opacity > 0.01;
     this.cloudMat.color.set('#2e3854').lerp(new T.Color('#ffffff'), day).lerp(new T.Color('#ffb08a'), dusk * 0.65); this.cloudMat.opacity = Math.min(1, 0.35 + day * 0.55 + wet * 0.4); if (wet) this.cloudMat.color.lerp(grey, wet * 0.7);
@@ -278,6 +312,9 @@ export class World {
     if (!q.std || !this.r.isWebGLRenderer) { if (this.scene.environment) { this.scene.environment = null; this.hemiK = 1; } return; }
     if (!this.noHdri) {
       const name = this.hdriFor();
+      if (!this.scene.environment || this.scene.environment === (this.envRT && this.envRT.texture)) {
+        try { if (!this.pmrem) this.pmrem = new T.PMREMGenerator(this.r); if (!this.roomEnv) this.roomEnv = this.pmrem.fromScene(new RoomEnvironment(), 0.04); this.scene.environment = this.roomEnv.texture; this.scene.environmentIntensity = 0.65 * (1 - this.night * 0.7); } catch { /* keeps the sky's own light */ }
+      }
       this.hdri(name).then(rt => {
         if (!rt) { this.noHdri = true; this.skyEnv(); return; }
         if (!TIERS[this.tier].std || this.hdriFor() !== name) return;

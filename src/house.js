@@ -75,7 +75,7 @@ function roomsOf(h, l, outdoor, X, Z) {
 export function buildHouse(h, opts = {}) {
   const top = opts.top ?? LEVELS - 1, cut = opts.cut ?? -1, roofTop = opts.roofs ?? LEVELS, only = opts.only, skip = opts.skip;
   const X = gx => gx - h.w / 2, Z = gz => gz - h.d / 2;
-  const bin = new Bin(), picks = [], lights = [];
+  const bin = new Bin(), picks = [], lights = [], contacts = { blobs: [], bands: [] };
   const holes = stairHoles(h);
   // is this cell inside the house? Inside means a floor shut in by full walls: a verandah, balcony or courtyard that
   // opens to the garden counts as outside, so lamps, torans and sunshades go on the right face of each wall
@@ -303,6 +303,14 @@ export function buildHouse(h, opts = {}) {
       else for (const [ze, gz] of [[z1, r.z1], [z2, r.z2]]) bin.add(endMat(0, gz), tris([[[x1, y, ze], [x2, y, ze], [cx, y + rise, ze]]]));
       // ridge tiles along the top, and lights along both eaves
       bin.box(m, cx, y + rise + 0.04, cz, alongX ? len : 0.22, 0.1, alongX ? 0.22 : len);
+      // timber rafter ends under the overhang, and a fascia board along each eave
+      const tn = Math.tan(ang), ymid = y + 0.06 - (o / 2) * tn - 0.11;
+      for (const sd of [-1, 1]) {
+        const wl = alongX ? (sd > 0 ? z2 : z1) : (sd > 0 ? x2 : x1), from = (alongX ? x1 : z1) - o + 0.25, to = (alongX ? x2 : z2) + o - 0.25;
+        for (let u = from; u <= to + 0.01; u += 0.6) bin.add('timber', alongX ? piece('b', 0, 0, 0, 0.07, 0.1, o + 0.2, sd * ang, 0, 0).translate(u, ymid, wl + sd * o / 2) : piece('b', 0, 0, 0, o + 0.2, 0.1, 0.07, 0, 0, -sd * ang).translate(wl + sd * o / 2, ymid, u));
+        const ef = alongX ? cz + sd * half : cx + sd * half, fy = y + 0.06 - o * tn - 0.2;
+        bin.box('timber', alongX ? cx : ef, fy, alongX ? ef : cz, alongX ? len : 0.05, 0.2, alongX ? 0.05 : len);
+      }
       const ye = y - o * Math.tan(ang) - 0.02;
       if (alongX) for (const sd of [-1, 1]) bulbLine(cx - len / 2, ye, cz + sd * half, cx + len / 2, ye, cz + sd * half);
       else for (const sd of [-1, 1]) bulbLine(cx + sd * half, ye, cz - len / 2, cx + sd * half, ye, cz + len / 2);
@@ -315,6 +323,11 @@ export function buildHouse(h, opts = {}) {
       const A = [a, yb, c], Bp = [b, yb, c], Cp = [b, yb, d], D = [a, yb, d];
       const list = sx >= sz ? [[A, Bp, p2], [A, p2, p1], [D, p1, p2], [D, p2, Cp], [A, p1, D], [Bp, Cp, p2]] : [[A, D, p2], [A, p2, p1], [Bp, p1, p2], [Bp, p2, Cp], [A, p1, Bp], [D, Cp, p2]];
       bin.add(m, tris(list)); ymax = yt + 0.2;
+      // rafter ends under the overhang on all four sides, and fascia boards round the edge
+      const tn = Math.tan(ang), ry = yb + (o / 2) * tn - 0.1;
+      for (let u = x1 + 0.2; u <= x2 - 0.2; u += 0.6) { bin.add('timber', piece('b', 0, 0, 0, 0.07, 0.1, o + 0.15, -ang, 0, 0).translate(u, ry, z1 - o / 2)); bin.add('timber', piece('b', 0, 0, 0, 0.07, 0.1, o + 0.15, ang, 0, 0).translate(u, ry, z2 + o / 2)); }
+      for (let u = z1 + 0.2; u <= z2 - 0.2; u += 0.6) { bin.add('timber', piece('b', 0, 0, 0, o + 0.15, 0.1, 0.07, 0, 0, ang).translate(x1 - o / 2, ry, u)); bin.add('timber', piece('b', 0, 0, 0, o + 0.15, 0.1, 0.07, 0, 0, -ang).translate(x2 + o / 2, ry, u)); }
+      const fy = yb - 0.19; bin.box('timber', cx, fy, c, sx + 0.05, 0.19, 0.05); bin.box('timber', cx, fy, d, sx + 0.05, 0.19, 0.05); bin.box('timber', a, fy, cz, 0.05, 0.19, sz); bin.box('timber', b, fy, cz, 0.05, 0.19, sz);
       const rl = Math.hypot(p2[0] - p1[0], p2[2] - p1[2]); if (rl > 0.05) bin.box(m, (p1[0] + p2[0]) / 2, yt - 0.02, (p1[2] + p2[2]) / 2, sx >= sz ? rl + 0.2 : 0.2, 0.08, sx >= sz ? 0.2 : rl + 0.2);
       const yl = yb - 0.03; bulbLine(a, yl, c, b, yl, c); bulbLine(b, yl, c, b, yl, d); bulbLine(b, yl, d, a, yl, d); bulbLine(a, yl, d, a, yl, c);
     } else if (r.k === 'shed') {
@@ -350,14 +363,31 @@ export function buildHouse(h, opts = {}) {
       add('c:black', piece('b', d.w / 2 - 0.03, 0, 0, 0.04, 0.04, Math.hypot(d.d, n * rise), Math.atan2(n * rise, d.d), 0, 0).translate(0, n * rise / 2 + 1.0, 0));
     } else {
       const P = putItem(i.k, i.c, rot, wx, y, wz);
+      if (!d.flat && !d.hang && !d.wall) contacts.blobs.push([wx, y + 0.012, wz, d.w * 1.15 + 0.35, d.d * 1.15 + 0.35, rot]);
       box = P.box.clone().applyMatrix4(new T.Matrix4().makeRotationY(rot).setPosition(wx, y, wz));
     }
     picks.push({ t: 'item', id: i.id, box, pri: d.flat ? 2 : 0 });
   }
 
+  // soft dark shading where walls meet the floor or the ground, so nothing looks pasted on
+  if (!only) for (const w of h.walls) {
+    const W0 = WALLS[w.k]; if (w.l > top || W0.frame || W0.h < 0.9) continue;
+    const hz = horiz(w), L = wallLen(w), f = h.floors[w.l] || {}, doors = h.opens.filter(o => o.w === w.id && OPENINGS[o.k] && OPENINGS[o.k].s === 0);
+    for (let u = 0; u < L; u++) {
+      if (doors.some(o => Math.abs(u + 0.5 - o.t) < OPENINGS[o.k].w / 2 + 0.3)) continue;
+      const gx = hz ? w.x1 + u : w.x1, gz = hz ? w.z1 : w.z1 + u;
+      for (const sd of [0, 1]) {
+        const cx = hz ? gx : (sd ? gx : gx - 1), cz = hz ? (sd ? gz : gz - 1) : gz, m = f[key(cx, cz)], grd = m && MATS[m] && MATS[m].g === 'ground';
+        let yy; if (m && !grd) yy = w.l ? baseY(w.l) : PLINTH; else if (w.l === 0) yy = grd ? 0.03 : 0; else continue;
+        const off = W0.t / 2 + (w.l === 0 && !(m && !grd) ? 0 : 0), rotY = hz ? (sd ? 0 : Math.PI) : (sd ? Math.PI / 2 : -Math.PI / 2);
+        const nx = hz ? 0 : (sd ? 1 : -1), nz = hz ? (sd ? 1 : -1) : 0;
+        contacts.bands.push([X(hz ? gx + 0.5 : gx) + nx * off, yy + 0.014, Z(hz ? gz : gz + 0.5) + nz * off, 1.0, 0.55, rotY]);
+      }
+    }
+  }
   const group = new T.Group(); group.name = 'house';
   const rooms = only ? [] : outdoor.slice(0, top + 1).flatMap((o, l) => roomsOf(h, l, o, X, Z));
-  return { meshes: bin.merge(k => scaleOf(k.startsWith('c:') ? 'x' : k), shadeFor), picks, group, lights, rooms };
+  return { meshes: bin.merge(k => scaleOf(k.startsWith('c:') ? 'x' : k), shadeFor), picks, group, lights, rooms, contacts };
 }
 
 // soft shading: things darken a little toward the floor they stand on, as if the light gathers less there.

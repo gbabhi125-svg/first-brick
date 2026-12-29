@@ -125,6 +125,17 @@ const DRAW = {
   blob(c, x, S) {
     for (let i = 0; i < 18; i++) { const m = S * (0.02 + i * 0.012), r = S * 0.12; x.fillStyle = 'rgba(0,0,0,0.07)'; x.beginPath(); if (x.roundRect) x.roundRect(m, m, S - m * 2, S - m * 2, r); else x.rect(m, m, S - m * 2, S - m * 2); x.fill(); }
   },
+  // contact shade along the foot of a wall: dark at the wall (top of the picture), clear 1 m out
+  p_band(c, x, S) {
+    const g = x.createLinearGradient(0, 0, 0, S); g.addColorStop(0, 'rgba(0,0,0,0.55)'); g.addColorStop(0.35, 'rgba(0,0,0,0.2)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(0, 0, S, S);
+  },
+  // roughness: mostly matt with smoother worn patches, so light catches surfaces unevenly like real materials
+  p_rough(c, x, S) {
+    x.fillStyle = 'rgb(225,225,225)'; x.fillRect(0, 0, S, S);
+    for (let i = 0; i < 160; i++) { const v = 150 + Math.floor(rnd() * 90), r = 4 + rnd() * 18; const g = x.createRadialGradient(0, 0, 0, 0, 0, r); g.addColorStop(0, `rgba(${v},${v},${v},.55)`); g.addColorStop(1, `rgba(${v},${v},${v},0)`); x.save(); x.translate(rnd() * S, rnd() * S); x.fillStyle = g; x.fillRect(-r, -r, r * 2, r * 2); x.restore(); }
+    for (let i = 0; i < 900; i++) { const v = 170 + Math.floor(rnd() * 85); x.fillStyle = `rgba(${v},${v},${v},.5)`; x.fillRect(rnd() * S, rnd() * S, 1 + rnd() * 2, 1 + rnd() * 2); }
+  },
   cloud(c, x, S, H) {
     for (let i = 0; i < 14; i++) {
       const px = S * (0.18 + rnd() * 0.64), py = H * (0.45 + rnd() * 0.2), r = H * (0.18 + rnd() * 0.22);
@@ -133,7 +144,7 @@ const DRAW = {
     }
   },
 };
-const SIZE = { p_ripple: 128, blob: 128, p_rangoli: 512, p_kolam: 512, p_pookalam: 512, glow: 64, sun: 128, moon: 128, cloud: 256 };
+const SIZE = { p_band: 64, p_rough: 128, p_ripple: 128, blob: 128, p_rangoli: 512, p_kolam: 512, p_pookalam: 512, glow: 64, sun: 128, moon: 128, cloud: 256 };
 
 export function proc(name) {
   if (cache.has(name)) return cache.get(name);
