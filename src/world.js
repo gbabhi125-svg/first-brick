@@ -8,6 +8,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { SSRPass } from 'three/addons/postprocessing/SSRPass.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -29,6 +30,11 @@ export const TIERS = [
   { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true, sky: true, bloom: true, lamps: true, wind: true, grass: 14000, ao: true },
 ];
 
+const SHINY = new Set(['marble', 'marble_green', 'onyx', 'granite', 'kota', 'athangudi', 'mosaic', 'chess', 'redoxide', 'pool', 'water', 'oak', 'walnut']);
+const NOISE = /* glsl */`
+  float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
+  float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + vec2(1.7, 9.2); a *= 0.5; } return s; }`;
 export class World {
   constructor(canvas, makeRenderer) {
     this.canvas = canvas;
@@ -86,13 +92,18 @@ export class World {
   draw() {
     const q = TIERS[this.tier];
     // soft shadows in corners and under furniture (ambient occlusion) on Ultra, and on High with a computer
-    const ao = !!(q.ao || (q.bloom && !this.mobile)), want = q.bloom ? (ao ? 'ao' : 'bloom') : '';
+    const ao = !!(q.ao || (q.bloom && !this.mobile)), ssr = !!(q.ao && !this.mobile && !this.noSsr), want = q.bloom ? (ssr ? 'ssr' : ao ? 'ao' : 'bloom') : '';
     if (want && this.r.isWebGLRenderer && this.composerKey !== want && !this.noBloom) {
       try {
         if (this.composer) this.composer.dispose();
         const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
         let rt; try { rt = new T.WebGLRenderTarget(w, h, { type: T.HalfFloatType, samples: 4 }); } catch { rt = undefined; }
-        this.composer = new EffectComposer(this.r, rt); this.composer.addPass(new RenderPass(this.scene, this.cam));
+        this.composer = new EffectComposer(this.r, rt); this.ssr = null;
+        if (ssr) {
+          // screen space reflections on shiny floors, stone and water (Ultra, computers)
+          try { const p = new SSRPass({ renderer: this.r, scene: this.scene, camera: this.cam, width: w, height: h, selects: this.shiny || [], groundReflector: null }); p.thickness = 0.06; p.infiniteThick = false; p.maxDistance = 6; p.opacity = 0.55; p.fresnel = true; p.distanceAttenuation = true; p.blur = true; this.composer.addPass(p); this.ssr = p; }
+          catch { this.noSsr = true; this.composer.addPass(new RenderPass(this.scene, this.cam)); }
+        } else this.composer.addPass(new RenderPass(this.scene, this.cam));
         if (ao) { const g = new GTAOPass(this.scene, this.cam, w, h); g.blendIntensity = 0.85; g.updateGtaoMaterial({ radius: 0.6, distanceExponent: 2, thickness: 1.2, scale: 1 }); g.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 }); this.composer.addPass(g); }
         this.bloom = new UnrealBloomPass(new T.Vector2(256, 256), 0.3, 0.45, 0.95); this.composer.addPass(this.bloom); this.composer.addPass(new OutputPass());
         this.composerKey = want; this.resize(); this.setTime(this.time);
@@ -114,7 +125,7 @@ export class World {
     if (this.ambient && TIERS[this.tier].wind) this.cont = Math.max(this.cont, now + 100); // leaves and water move while looking around
     if (!(this.need || moving || now < this.cont)) { this.last = 0; return; }
     this.need = false;
-    this.wind.value = now / 1000; const rip = this.tex.get('#water_n'); if (rip) { rip.offset.x = now * 0.000012; rip.offset.y = now * 0.000007; }
+    this.wind.value = now / 1000; this.vcU.uTime.value = this.wind.value; const rip = this.tex.get('#water_n'); if (rip) { rip.offset.x = now * 0.000012; rip.offset.y = now * 0.000007; }
     this.draw();
     if (this.last) { this.frames.push(now - this.last); if (this.frames.length > 90) this.frames.shift(); }
     this.last = now;
@@ -327,6 +338,7 @@ export class World {
       }
       const m = new T.Mesh(g, this.mat(key, true)); m.frustumCulled = false; m.matrixAutoUpdate = false; if (key === 'glass') m.renderOrder = 2; this.houseGroup.add(m);
     }
+    this.shiny = this.houseGroup.children.filter(m => SHINY.has(m.material.userData.key)); if (this.ssr) this.ssr.selects = this.shiny;
     this.applyShadows(); this.dirty();
   }
   // building in stages: 'plan', 'slab', 'frame', 'shell', 'finish', or null for the finished home
@@ -345,7 +357,7 @@ export class World {
         this.bpTex = new T.CanvasTexture(c); this.bpTex.colorSpace = T.SRGBColorSpace;
       }
     }
-    this.atmo.visible = false; this.sky.visible = false; this.clouds.visible = false; this.stars.visible = false; this.sunS.visible = false; this.moonS.visible = false; this.rain.lines.visible = false;
+    this.atmo.visible = false; this.sky.visible = false; this.clouds.visible = false; this.stars.visible = false; this.sunS.visible = false; this.moonS.visible = false; this.rain.lines.visible = false; this.vclouds.visible = false; this.motes.visible = false;
     this.scene.background = this.bpTex || new T.Color('#1f4a94'); this.scene.fog = null; this.halos.setNight(0);
     if (this.bloom) { this.bloom.strength = 0; }
   }
@@ -375,6 +387,37 @@ export class World {
     this.stars = new T.Points(sg, new T.PointsMaterial({ color: '#ffffff', size: 2, sizeAttenuation: false, transparent: true, opacity: 0, depthWrite: false, fog: false }));
     this.stars.frustumCulled = false; this.stars.renderOrder = -9; this.scene.add(this.stars);
     const cmap = ctex('cloud');
+    // volumetric-looking clouds: a soft noise layer high above, shaded away from the sun (Balanced and up; High and up on phones)
+    this.vcU = { uTime: { value: 0 }, uSun: { value: new T.Vector3(0, 1, 0) }, uCol: { value: new T.Color('#ffffff') }, uShade: { value: new T.Color('#8a96aa') }, uCover: { value: 0.5 }, uOp: { value: 0.9 } };
+    this.vclouds = new T.Mesh(new T.PlaneGeometry(1100, 1100).rotateX(Math.PI / 2), new T.ShaderMaterial({
+      uniforms: this.vcU, transparent: true, depthWrite: false, fog: false, side: T.DoubleSide,
+      vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: NOISE + `
+        uniform float uTime, uCover, uOp; uniform vec3 uSun, uCol, uShade; varying vec3 vW;
+        void main() {
+          vec2 p = vW.xz * 0.0045 + vec2(uTime * 0.004, uTime * 0.0015);
+          float n = fbm(p), d = smoothstep(uCover, uCover + 0.32, n);
+          if (d < 0.01) discard;
+          float n2 = fbm(p + normalize(uSun.xz + 1e-4) * 0.06), lit = clamp(0.55 + (n - n2) * 5.0, 0.0, 1.0);
+          float fade = 1.0 - smoothstep(260.0, 540.0, length(vW.xz - cameraPosition.xz));
+          gl_FragColor = vec4(mix(uShade, uCol, lit), d * fade * uOp);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.vclouds.position.y = 150; this.vclouds.renderOrder = -7; this.vclouds.frustumCulled = false; this.vclouds.visible = false; this.scene.add(this.vclouds);
+    // drifting particles: specks of pollen in the sun by day, fireflies at night (where leaves move: Balanced and up on computers, Ultra on phones)
+    { const n = 260, pos = new Float32Array(n * 3), ph = new Float32Array(n); for (let i = 0; i < n; i++) { pos[i * 3] = rnd() * 2 - 1; pos[i * 3 + 1] = 0.3 + rnd() * 5; pos[i * 3 + 2] = rnd() * 2 - 1; ph[i] = rnd() * 6.283; }
+      const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(pos, 3)); g.setAttribute('aPh', new T.BufferAttribute(ph, 1));
+      this.ptU = { uTime: this.wind, uNight: { value: 0 }, uS: { value: 12 }, uPR: { value: 1 } };
+      this.motes = new T.Points(g, new T.ShaderMaterial({ uniforms: this.ptU, transparent: true, depthWrite: false, blending: T.AdditiveBlending, fog: false,
+        vertexShader: `uniform float value, uNight, uS, uPR; attribute float aPh; varying float vA;
+          void main() { float t = value; vec3 p = vec3(position.x * uS, position.y, position.z * uS) + vec3(sin(t * 0.21 + aPh) * 0.9, sin(t * 0.37 + aPh * 1.3) * 0.45, cos(t * 0.17 + aPh) * 0.9);
+            vec4 mv = modelViewMatrix * vec4(p, 1.0); gl_Position = projectionMatrix * mv;
+            vA = mix(0.35, 0.5 + 0.5 * sin(t * 2.2 + aPh * 3.0), uNight); gl_PointSize = mix(2.2, 5.0, uNight) * uPR * 18.0 / max(1.0, -mv.z); }`,
+        fragmentShader: `uniform float uNight; varying float vA;
+          void main() { float r = length(gl_PointCoord - 0.5); if (r > 0.5) discard; float a = smoothstep(0.5, 0.0, r) * vA; vec3 c = mix(vec3(1.0, 0.95, 0.82), vec3(1.0, 0.92, 0.45) * 2.2, uNight); gl_FragColor = vec4(c * a, a); }` }));
+      this.ptU.value = this.wind; this.motes.material.uniforms.value = this.wind; this.motes.frustumCulled = false; this.motes.visible = false; this.scene.add(this.motes); }
     this.clouds = new T.Group(); this.cloudMat = new T.SpriteMaterial({ map: cmap, transparent: true, depthWrite: false, fog: false, opacity: 0.9 });
     if (cmap) for (let i = 0; i < 10; i++) { const s = new T.Sprite(this.cloudMat), a = i / 10 * Math.PI * 2 + rnd() * 0.5, r = 250 + rnd() * 110; s.position.set(Math.cos(a) * r, 55 + rnd() * 70, Math.sin(a) * r); const w = 90 + rnd() * 90; s.scale.set(w, w * 0.4, 1); s.renderOrder = -8; this.clouds.add(s); }
     this.scene.add(this.clouds);
@@ -429,6 +472,9 @@ export class World {
     if (this.moonS.userData.ok) { this.moonS.position.copy(moonDir).multiplyScalar(400); this.moonS.visible = this.night > 0.3 && wet < 0.5; this.moonS.material.opacity = cl((this.night - 0.3) / 0.5); }
     this.stars.material.opacity = cl((this.night - 0.45) / 0.45) * (1 - wet); this.stars.visible = this.stars.material.opacity > 0.01;
     this.cloudMat.color.set('#2e3854').lerp(new T.Color('#ffffff'), day).lerp(new T.Color('#ffb08a'), dusk * 0.65); this.cloudMat.opacity = Math.min(1, 0.35 + day * 0.55 + wet * 0.4); if (wet) this.cloudMat.color.lerp(grey, wet * 0.7);
+    { const q = TIERS[this.tier], vc = !!(q.sky && (!this.mobile || this.tier >= 3)) && this.r.isWebGLRenderer;
+      this.vclouds.visible = vc; if (vc) { this.clouds.visible = false; const u = this.vcU; u.uSun.value.copy(sunDir); u.uCol.value.copy(this.cloudMat.color); u.uShade.value.copy(this.cloudMat.color).multiplyScalar(0.55).lerp(new T.Color('#5d6f8f'), 0.3); u.uCover.value = 0.52 - wet * 0.3; u.uOp.value = this.cloudMat.opacity; } else this.clouds.visible = this.tier > 0;
+      this.motes.visible = !!q.wind && wet < 0.5 && this.r.isWebGLRenderer; this.ptU.uNight.value = cl((this.night - 0.4) / 0.4); this.ptU.uS.value = Math.max(8, (this.size || 12) * 0.9); this.ptU.uPR.value = this.r.getPixelRatio ? this.r.getPixelRatio() : 1; }
     this.halos.setNight(this.night);
     if (this.bloom) { this.bloom.strength = 0.16 + this.night * 0.5; this.bloom.threshold = 1.05 - this.night * 0.25; }
     this.placeLamps();
@@ -536,7 +582,7 @@ export class World {
   }
   studioLight() {
     const R = Math.max(this.size || 12, 12);
-    this.atmo.visible = false; this.sky.visible = false; this.clouds.visible = false; this.stars.visible = false; this.sunS.visible = false; this.moonS.visible = false; this.rain.lines.visible = false;
+    this.atmo.visible = false; this.sky.visible = false; this.clouds.visible = false; this.stars.visible = false; this.sunS.visible = false; this.moonS.visible = false; this.rain.lines.visible = false; this.vclouds.visible = false; this.motes.visible = false;
     this.scene.background = this.studioBg || new T.Color('#e9e0d4'); this.scene.fog = null;
     // the light follows the time of day, from soft morning to warm evening, always bright enough to see inside
     const a = Math.min(1, Math.max(0, (this.time - 6) / 12)) * Math.PI, up = Math.sin(a);
