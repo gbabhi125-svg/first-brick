@@ -122,10 +122,10 @@ export function start(opts = {}) {
     if (pointers.size > 1 || e.button > 0) { if (g) { if (g.grab) { endDrag(); store.h = JSON.parse(g.before); rebuild(); } g = null; preview(null); } setControlsFor(!dragTool()); return; }
     let grab = false;
     if (ui.sel && ui.sel.t === 'item') { const p = pickAt(e, p => p.t === 'item'); grab = p && p.id === ui.sel.id; }
-    // in the drawing tools, a finger that lands off the plot (on the land or the sky) moves the view instead
+    // in the drawing tools, a finger that lands off the plot (on the land or the sky) draws nothing and leaves the view still
     const start = planeHit(e), h0 = store.h, off = !start || start.x < -0.4 || start.z < -0.4 || start.x > h0.w + 0.4 || start.z > h0.d + 0.4;
     const cam = dragTool() && !grab && off;
-    setControlsFor(!(dragTool() || grab) || cam);
+    setControlsFor(!(dragTool() || grab));
     g = { x: e.clientX, y: e.clientY, t: performance.now(), grab, start, moved: false, cam };
     if (grab) { g.before = JSON.stringify(store.h); const it = S.find(store.h, ui.sel); g.ix = it.x; g.iz = it.z; g.start = planeHit(e, surfaceY(store.h, it.l, it.x, it.z) + 0.1); }
   }, true);
@@ -434,6 +434,24 @@ export function start(opts = {}) {
     b.addEventListener('pointerup', stop); b.addEventListener('pointerleave', stop); b.addEventListener('pointercancel', stop);
     b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); zoomBy(dir > 0 ? 1.25 : 0.8); } });
   }
+  // four small arrows: hold to slide the house that way on the screen (the view moves the other way)
+  for (const [id, ax, ay] of [['mup', 0, -1], ['mdown', 0, 1], ['mleft', -1, 0], ['mright', 1, 0]]) {
+    const b = $(id), stop = () => { pad.ax = 0; pad.ay = 0; };
+    b.addEventListener('pointerdown', e => { e.preventDefault(); wake(); pad.ax = ax; pad.ay = ay; W.busy(300); });
+    b.addEventListener('pointerup', stop); b.addEventListener('pointerleave', stop); b.addEventListener('pointercancel', stop);
+    b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); nudge(ax, ay); } });
+  }
+  function slideDirs() {
+    const fwd = new T.Vector3(); W.cam.getWorldDirection(fwd); fwd.y = 0; if (fwd.lengthSq() < 1e-6) { fwd.set(0, 1, 0).applyQuaternion(W.cam.quaternion); fwd.y = 0; } fwd.normalize();
+    return [new T.Vector3(-fwd.z, 0, fwd.x), fwd];
+  }
+  function slideBy(dx, dy) { // dx, dy in metres on screen: right and up
+    const [right, fwd] = slideDirs(), R = Math.max(store.h.w, store.h.d) / 2 + 25;
+    const mv = new T.Vector3().addScaledVector(right, -dx).addScaledVector(fwd, -dy), t = W.ctl.target.clone().add(mv);
+    t.x = S.clamp(t.x, -R, R); t.z = S.clamp(t.z, -R, R); mv.subVectors(t, W.ctl.target);
+    W.ctl.target.add(mv); W.cam.position.add(mv); W.ctl.update(); W.dirty();
+  }
+  function nudge(ax, ay) { const d = W.cam.position.distanceTo(W.ctl.target) * 0.12; slideBy(ax * d, -ay * d); }
   $('home').onclick = () => { if (ui.walking) return; setTop(false); aim(); };
   const sph = new T.Spherical();
   function zoomBy(k) { const d = W.cam.position.clone().sub(W.ctl.target); d.setLength(S.clamp(d.length() * k, W.ctl.minDistance, W.ctl.maxDistance)); W.cam.position.copy(W.ctl.target).add(d); W.ctl.update(); W.dirty(); }
@@ -447,6 +465,9 @@ export function start(opts = {}) {
     // ease toward the target speed, so starting and stopping are smooth
     const ease = Math.min(1, dt * 5);
     pad.vx += ((pad.tx || kx * 0.6) - pad.vx) * ease; pad.vy += ((pad.ty || ky * 0.6) - pad.vy) * ease; pad.vz = (pad.vz || 0) + (((pad.zoom || kz) * 1) - (pad.vz || 0)) * Math.min(1, dt * 8);
+    pad.sx = (pad.sx || 0) + ((pad.ax || 0) - (pad.sx || 0)) * ease; pad.sy = (pad.sy || 0) + ((pad.ay || 0) - (pad.sy || 0)) * ease;
+    if (Math.abs(pad.sx) < 0.002 && Math.abs(pad.sy) < 0.002) pad.sx = pad.sy = 0;
+    if (!ui.walking && (pad.sx || pad.sy)) { const sp = W.cam.position.distanceTo(W.ctl.target) * 0.28 * dt; slideBy(pad.sx * sp, -pad.sy * sp); W.busy(150); }
     if (Math.abs(pad.vx) < 0.002 && Math.abs(pad.vy) < 0.002 && Math.abs(pad.vz) < 0.002) { pad.vx = pad.vy = pad.vz = 0; return; }
     if (ui.walking) return;
     const off = W.cam.position.clone().sub(W.ctl.target);
@@ -714,7 +735,7 @@ export function start(opts = {}) {
 <li><b>Floors</b>: pick G, 1, 2 or 3 at the top. Put stairs on the floor below, then build the next floor above them.</li>
 <li><b>Roof</b>: drag over your rooms. Choose pitched, hipped, sloping or a flat terrace. Turn changes the direction.</li>
 <li><b>Furniture and Garden</b>: tap to place. Tap a placed item, then drag it to move it or use Turn, Copy, Colour and Delete.</li>
-<li><b>Camera</b>: one finger on the land outside your plot turns the view, even in the drawing tools. Pinch to zoom, or use + and − in the slim bar on the right. The small knob there turns and tilts gently. The drone button looks straight down; then one finger slides the view. The house button resets it.</li>
+<li><b>Camera</b>: in the slim bar on the right, hold the four small arrows to slide the house up, down, left or right on the screen. Pinch to zoom, or use + and −. The small knob there turns and tilts gently. The drone button looks straight down; then one finger slides the view. The house button resets it.</li>
 <li><b>Walk</b>: the walking button on the right takes you inside. Stairs carry you up.</li>
 <li><b>Festive</b>: pick Diwali, Christmas, Sankranti, Onam or Eid. String lights, a toran or wreath and lamps go on every outside wall and door. Tap the plot to add diyas, rangoli, kandils and more.</li>
 <li><b>Celebrate</b>: the sparkle button turns the evening on, with fireworks and flower pots. Take a photo while it lasts.</li>

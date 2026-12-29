@@ -11,8 +11,8 @@ import { makeTree, windy } from './nature.js';
 
 export const TIERS = [
   { n: 'Lightest', pr: 0.75, tex: false, shadow: 0, std: false, grass: 1500 },
-  { n: 'Light', pr: 1, tex: true, shadow: 0, std: false, grass: 3500 },
-  { n: 'Balanced', pr: 1.5, tex: true, shadow: 1024, std: false, grass: 6000 },
+  { n: 'Light', pr: 1.25, tex: true, shadow: 1024, std: false, grass: 4000 },
+  { n: 'Balanced', pr: 1.5, tex: true, shadow: 2048, std: true, normal: true, grass: 7000 },
   { n: 'High', pr: 2, tex: true, shadow: 2048, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 9000 },
   { n: 'Ultra', pr: 2.5, tex: true, shadow: 4096, std: true, normal: true, bloom: true, lamps: true, wind: true, grass: 14000 },
 ];
